@@ -1606,23 +1606,41 @@ function analyzeScrum(S, fr, sig, calB, cues, opts) {
   }
   const fS = gaussSmooth(flex, 0.1), latS = gaussSmooth(lat, 0.1), gmS = gaussSmooth(sig.GM, 0.05);
   const adS = gaussSmooth(dev.map(Math.abs), 0.05), fwS = gaussSmooth(fwd, 0.05).map(Math.abs), vtS = gaussSmooth(vert, 0.05).map(Math.abs);
-  const still = (i) => gmS[i] < 20 && adS[i] < 0.05 && fwS[i] < 0.35 && vtS[i] < 0.35;
-  // Episodios: quieto en posición (≥0,5 s) → movimiento → quieto (≥0,3 s)
+  // v0.5: empujes repetidos rápidos (como en la PushBetter). Entre empuje y empuje el jugador sigue enganchado
+  // pero no queda quieto del todo (respira, acomoda los pies, el resorte rebota) y el ciclo avance → regreso dura ~0,5 s.
+  // "Asentado" = enganchado sin empujar (umbrales más amplios que quieto del todo): alcanza con 0,12 s antes y 0,1 s después,
+  // y si no llega a asentarse, el empuje se corta cuando el resorte terminó de volver y el siguiente arranca ahí mismo.
+  const still = (i) => gmS[i] < 35 && adS[i] < 0.08 && fwS[i] < 0.8 && vtS[i] < 0.8;
+  const PRE = Math.round(0.12 * FS), POST = Math.round(0.1 * FS);
   const eps = [];
   let i = calB;
   const runStill = (k, need) => { let c = 0; while (k < n && still(k)) { c++; k++; } return c >= need ? k : -1; };
-  while (i < n - FS) {
-    if (!(still(i) && fS[i] > 40)) { i++; continue; }
-    let a = i, b = i; while (b < n && still(b) && fS[b] > 40) b++;
-    if (b - a < 0.5 * FS || b >= n - 10) { i = b + 1; continue; }
-    const on = b; let k = on + Math.round(0.15 * FS), end = -1;
-    while (k < Math.min(n, on + 15 * FS)) { if (still(k)) { const e = runStill(k, Math.round(0.3 * FS)); if (e > 0) { end = k; break; } } k++; }
+  let chain = -1;
+  while (i < n - 10) {
+    let a, b;
+    if (chain >= 0 && !(still(chain) && runStill(chain, PRE) > 0)) { a = b = chain; }
+    else {
+      if (!(still(i) && fS[i] > 40)) { i++; chain = -1; continue; }
+      a = i; b = i; while (b < n && still(b) && fS[b] > 40) b++;
+      if (b - a < PRE || b >= n - 10) { i = b + 1; chain = -1; continue; }
+    }
+    chain = -1;
+    const on = b; let k = on + Math.round(0.12 * FS), end = -1, byRet = false;
+    // velocidad hacia adelante durante el empuje: avance → regreso del resorte → vuelve a ~0 = fin del ciclo
+    let v = 0, adv = false, back = false;
+    for (let q = on; q < k && q < n; q++) { v += fwd[q] * DT; if (v > 0.1) adv = true; }
+    while (k < Math.min(n, on + 15 * FS)) {
+      v += fwd[k] * DT; if (v > 0.1) adv = true; if (adv && v < -0.08) back = true;
+      if (back && v > -0.02) { end = k; byRet = true; break; }
+      if (still(k)) { const e = runStill(k, POST); if (e > 0) { end = k; break; } }
+      k++;
+    }
     const endOK = end > 0;
     if (!endOK) end = Math.min(n - 1, on + 15 * FS);
-    if (end - on >= 0.3 * FS) eps.push({ a, b, on, end, endOK });
-    i = end + 1;
+    if (end - on >= 0.15 * FS) eps.push({ a: Math.max(a, b - FS), b, on, end, endOK });
+    i = end; if (byRet) chain = end;            // lo asentado después de este empuje es la previa del siguiente
   }
-  if (!eps.length) return { error: 'No se detectó ningún empuje. Antes de empujar, quedate quieto en posición al menos 1 s.' };
+  if (!eps.length) return { error: 'No se detectó ningún empuje. Enganchate en la máquina y empujá desde la posición de scrum.' };
 
   let reps = eps.map((ep) => {
     const { on, end } = ep, L = end - on + 1;
@@ -1664,10 +1682,13 @@ function analyzeScrum(S, fr, sig, calB, cues, opts) {
       if (p && !p.ret && p.hold == null) { p.ret = x; p.hold = ((x.ep.on + Math.max(0, x.kB0)) - (p.ep.on + p.kFe)) / FS; p.vRet = Math.min(p.vRet || 0, x.vMin); }
       return;
     }
-    if (x.vPk > 0.05) pushes.push(x);
+    if (x.vPk > 0.08) pushes.push(x);
   });
-  if (!pushes.length) return { error: 'No se detectó ningún empuje hacia adelante. Quedate quieto en posición 1 s antes de empujar.' };
-  reps = pushes;
+  if (!pushes.length) return { error: 'No se detectó ningún empuje hacia adelante. Enganchate en la máquina y empujá desde la posición de scrum.' };
+  // acomodos entre empujes (pasos, reajustes) no cuentan: tienen que llegar al 30 % de la velocidad del mejor empuje
+  const vTop = Math.max(...pushes.map(x => x.vPk));
+  reps = pushes.filter(x => x.vPk >= 0.3 * vTop && x.disp >= 0.02);
+  if (!reps.length) reps = pushes;
   const res = { tiles: [], tiles2: [], warn: [], m: {}, table: { head: ['#', 'Vel. pico', 'Vel. media', 'Desplaz.', 'Sostén', 'Retroceso', 'Desc. cadera', 'Carga', 'Empuje', 'T. al pico'], rows: [] } };
   const T = (l, v, u, d, main, sec) => { if (fin(v)) { (sec ? res.tiles2 : res.tiles).push([l, r(v, d), u, main]); res.m[l + ' (' + u + ')'] = r(v, d); } };
   const best = reps.reduce((b, x) => x.vPk > b.vPk ? x : b, reps[0]);
@@ -1706,7 +1727,7 @@ function analyzeScrum(S, fr, sig, calB, cues, opts) {
   res.chart = { type: 'lines', from, to, lines: [{ arr: Vfull, color: '#4c9ef5', lo: -0.5, hi: Math.max(1, best.vPk * 1.2), label: 'Velocidad hacia adelante (m/s)' }, { arr: fS, color: '#18c29c', lo: 0, hi: 110, label: 'Ángulo del tronco (°)' }], spans: reps.length > 3 ? spans.filter(s => s[3] !== 'unw') : spans, marks };
   res.scrum = { n: reps.length, vPk: best.vPk, vMean: M('vMean'), disp: reps.length > 1 ? M('disp') : best.disp, back: M('back'), drop: M('drop'), tLoad: M('tLoad'), tDrive: M('tDrive'), tPk: M('tPk'), aPk: M('aPk'),
     rot: M('rot'), latR: fr.known ? M('latR') : null, flexR: M('flexR'), isoFlex: M('isoFlex'), isoLat: fr.known ? M('isoLat') : null, known: !!fr.known, rt: null, hold: M('hold'), vRet: fin(M('vRet')) ? Math.abs(M('vRet')) : null, cv: reps.length > 1 ? sdv(reps.map(x => x.vPk)) / M('vPk') * 100 : null };
-  res.scrumReps = reps.map(x => ({ vPk: x.vPk, vMean: x.vMean, disp: x.disp, rot: x.rot, drop: x.drop, isoFlex: x.isoFlex, tPk: x.tPk, hold: x.hold, back: !!x.ret }));
+  res.scrumReps = reps.map(x => ({ vPk: x.vPk, vMean: x.vMean, disp: x.disp, rot: x.rot, drop: x.drop, isoFlex: x.isoFlex, tPk: x.tPk, hold: x.hold, back: !!x.ret || x.kBs >= 0 }));
   res.main = ['Velocidad pico', r(best.vPk, 2), 'm/s'];
   return res;
 }
@@ -2364,8 +2385,8 @@ const GUIDE = {
          errors: ['Mover los brazos para equilibrarse.', 'Hablar durante la prueba.'] },
   ROM: { steps: ['Elegí el movimiento: la app indica dónde va el sensor.', 'Sujetá el sensor con una banda elástica firme en ese segmento.', 'Posición inicial, quieto 2 s.', 'Hacé el movimiento hasta el máximo, lento y controlado, y volvé. Repetí 3 veces.', 'Tocá Stop y repetí del otro lado para comparar.'],
          errors: ['Sensor flojo (sobreestima el rango).', 'Compensar con el tronco.'] },
-  SCRUM: { steps: ['Calibrá la orientación del cinturón (una vez por colocación) y ajustalo bien firme: con el cuerpo horizontal, un cinturón flojo se mueve.', 'Parado quieto 2 s (referencia de postura).', 'Enganchate en la máquina y quedate quieto en isometría al menos 1 s.', 'Cuando quieras: empujá la máquina hacia adelante (extensión de cadera y rodillas).', 'Sostené el empuje haciendo fuerza unos segundos (la app mide cuánto lo sostiene).', 'Volvé a la posición isométrica inicial y quedate quieto 1 s: ahí la app cierra ese empuje y muestra los datos.', 'Repetí el ciclo las veces que quieras. Al pararte, el test termina solo.'],
-           errors: ['Arrancar sin estar quieto antes (no hay punto de partida para medir la velocidad).', 'Pararse enseguida al terminar el empuje (quedate quieto en posición 1 s).', 'Cinturón flojo.', 'Con máquina fija no hay desplazamiento: el sensor mide postura y estabilidad, no la fuerza.'] },
+  SCRUM: { steps: ['Calibrá la orientación del cinturón (una vez por colocación) y ajustalo bien firme: con el cuerpo horizontal, un cinturón flojo se mueve.', 'Parado quieto 2 s (referencia de postura).', 'Enganchate en la máquina en posición de scrum (medio segundo asentado alcanza).', 'Empujá la máquina hacia adelante (extensión de cadera y rodillas) y dejá que el resorte te devuelva.', 'Repetí los empujes a tu ritmo, sin pausa: cada empuje se cuenta apenas el resorte vuelve. Si sostenés el empuje, la app mide cuánto lo sostiene.', 'Al pararte, el test termina solo.'],
+           errors: ['Moverse o reacomodarse fuerte entre empujes (pasos, saltitos): puede cortar o sumar un empuje.', 'Cinturón flojo.', 'Con máquina fija no hay desplazamiento: el sensor mide postura y estabilidad, no la fuerza.'] },
   FREE: { steps: ['Tocá Play.', 'Hacé la actividad que quieras registrar.', 'Tocá Stop y exportá los datos crudos en CSV.'], errors: [] },
 };
 
@@ -2723,18 +2744,21 @@ function scrumTick(i, s, m, gm) {
   const c = rec.sc, g0 = rec.cal.G, a = nrm(s);
   for (let k = 0; k < 3; k++) c.ex[k] = c.ex[k] * 0.95 + a[k] * 0.05;
   const ang = Math.acos(Math.max(-1, Math.min(1, dot(nrm(c.ex), rec.cal.u)))) * R2D;
-  const motion = gm > 20 || Math.abs(m / g0 - 1) > 0.04;
+  // v0.5: empujes repetidos sin pausa. Ya no hace falta quedarse quieto 1 s antes ni 0,7 s después de cada empuje:
+  // alcanza con estar enganchado (asentado ~0,15 s) y el conteo se actualiza apenas el resorte vuelve.
+  const motion = gm > 35 || Math.abs(m / g0 - 1) > 0.08;
   c.still = motion ? 0 : c.still + 1; c.mov = motion ? c.mov + 1 : 0;
-  if (c.state === 'wait' && ang > 40 && c.still > FS) {
+  if (c.state === 'wait' && ang > 40 && c.still > (c.n ? 0.12 : 0.5) * FS) {
     c.state = 'ready'; c.last = i;
     if (!c.n) status('En posición: empujá cuando quieras');
-    else setTimeout(scrumLiveUpdate, 0);        // quieto 1 s: puede ser el sostén o la vuelta a la posición (cierra el ciclo)
-  } else if (c.state === 'ready' && c.mov > 0.08 * FS) { c.state = 'push'; status('Empujando…'); }
-  else if (c.state === 'push' && c.still > 0.7 * FS) {
-    c.state = 'wait'; c.last = i;               // quieto: puede ser el sostén del empuje o la vuelta a la posición inicial
+  } else if ((c.state === 'ready' || c.state === 'wait') && c.n && ang > 40 && c.mov > 0.04 * FS) { c.state = 'push'; c.last = i; }
+  else if (c.state === 'ready' && c.mov > 0.04 * FS) { c.state = 'push'; c.last = i; status('Empujando…'); }
+  else if (c.state === 'push' && c.still > 0.15 * FS) {
+    c.state = 'wait'; c.last = i;
     setTimeout(scrumLiveUpdate, 0);             // la app cuenta solo los empujes hacia adelante
   }
-  if (c.state === 'ready' && c.n && rec.scLive && !rec.scLive[rec.scLive.length - 1].back && i - (c.upd || 0) > FS) { c.upd = i; setTimeout(scrumLiveUpdate, 0); }   // esperando el regreso
+  // si empuja seguido sin asentarse del todo, igual se actualiza el conteo cada 0,5 s
+  if (c.state === 'push' && i - (c.upd || 0) > 0.5 * FS) { c.upd = i; setTimeout(scrumLiveUpdate, 0); }
   if (c.n > 0 && ang < 25) { if (++c.upN > FS) { finishRec(); return true; } } else c.upN = 0;
   if (i - c.last > 40 * FS) { if (c.n) finishRec('40 s sin empujes: registro terminado'); else { send('P'); rec = null; setRecBtn(); status('No se detectó ningún empuje. Probá de nuevo.'); counter(''); } return true; }
   return false;
