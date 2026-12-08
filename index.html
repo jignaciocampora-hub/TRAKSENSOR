@@ -26,6 +26,7 @@ button.pri{background:var(--acc);color:#04241c;border-color:var(--acc);font-weig
 button.stop{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:600}
 button.big{width:100%;padding:16px;font-size:18px}
 button.sm{padding:6px 10px;font-size:13px}
+#tugBox button.on{background:var(--acc2);border-color:var(--acc);color:#fff}
 button:disabled{opacity:.45;cursor:default}
 button.seg{flex:1;min-width:70px}button.seg.on{background:var(--acc2);border-color:var(--acc);color:#fff}
 input,select{font:inherit;background:var(--card2);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:9px 10px;min-width:0}
@@ -402,10 +403,13 @@ create policy &quot;trs_raw_del&quot; on storage.objects for delete to authentic
     <div id="romMini" class="romMini"></div><div class="row" style="justify-content:center;margin-top:8px"><button class="sm" id="btnRomCurve">📈 Ver curva en el tiempo</button></div></div>
   <div id="stabBox" class="hide"><h3 class="ph" style="margin-top:14px">Control del centro</h3><canvas id="stabPlot"></canvas><div id="stabLeg" class="stabLeg"></div></div>
   <div id="tugBox" class="hide"><h3 class="ph" style="margin-top:14px">Animación del test</h3>
-    <canvas id="tugCv" style="width:100%;border-radius:12px;background:#f3f5f8"></canvas>
+    <canvas id="tugCv" style="width:100%;border-radius:12px;background:#f3f5f8;touch-action:pan-y"></canvas>
     <div class="row" style="margin-top:8px;align-items:center;flex-wrap:nowrap"><button class="sm" id="tugPlay">▶ Reproducir</button>
       <input type="range" id="tugSeek" min="0" max="1000" value="0" style="flex:1;min-width:0"><button class="sm" id="tugSpd">1×</button></div>
-    <p class="note" style="margin-top:6px">Figura: reconstrucción a partir del sensor lumbar (fases, pasos, giros e inclinación del tronco medidos). El recorrido es aproximado: un sensor en la espalda no mide la posición exacta en el piso.</p></div>
+    <div class="row tugv" style="margin-top:6px;align-items:center;flex-wrap:wrap;gap:6px"><span class="note" style="margin:0">Vista</span><span id="tugViews" style="display:flex;gap:4px">
+      <button class="sm on" data-v="3d">3D</button><button class="sm" data-v="lat">Lateral</button><button class="sm" data-v="fre">Frente</button><button class="sm" data-v="top">Arriba</button></span>
+      <button class="sm" id="tugPel" title="Exagera la oblicuidad y la rotación de la pelvis para ver asimetrías">Pelvis ×1</button><button class="sm on" id="tugHudB">Datos</button></div>
+    <p class="note" style="margin-top:6px">Figura: reconstrucción a partir del sensor lumbar (fases, pasos, giros, inclinación del tronco y movimiento de la pelvis medidos; la pelvis en verde). El largo de cada paso se estima con el péndulo invertido y el recorrido es aproximado: un sensor en la espalda no mide la posición exacta en el piso. Arrastrá la figura para girar la vista; tocá la barra de fases o los gráficos para ir a ese momento.</p></div>
   <canvas id="resPlot" style="margin-top:10px;height:240px"></canvas>
   <div class="note" id="phaseLegend" style="margin-top:8px"></div>
   <div class="row" style="margin-top:10px">
@@ -960,11 +964,14 @@ function tugReplay(S, fr, sig, t0, t1, ic0, tA, tB, ics) {
   const lean = new Float64Array(n);
   for (let i = a; i <= b; i++) { const v = nrm([lp[0][i], lp[1][i], lp[2][i]]); lean[i] = Math.min(70, Math.acos(Math.max(-1, Math.min(1, dot(v, fr.u)))) * 180 / Math.PI); }
   const sitS = Math.min(t1 - Math.round(0.3 * FS), Math.max(Math.round((tB.s + tB.e) / 2), t1 - Math.round(1.2 * FS)));
-  return {
+  const R = {
     kind: 'tug', title: 'Timed Up and Go', a, b, t0, t1, ic0, sitS, tA: { s: tA.s, e: tA.e, ang: tA.angle, pk: tA.peak }, tB: { s: tB.s, e: tB.e, ang: tB.angle, pk: tB.peak },
     side1: tA.angle >= 0 ? 1 : -1, side2: tB.angle >= 0 ? 1 : -1, ics: ics.filter(i => i >= ic0 && i <= sitS),
     yaw: gaussSmooth(sig.wV, 0.05), av: gaussSmooth(sig.F, 0.02), head, lean
   };
+  R.steps = R.ics.map((ic, j) => ({ i: ic, side: j % 2 ? 'R' : 'L', len: null })); R.unit = 'pasos';
+  replayExtras(R, S, fr, sig, {});
+  return R;
 }
 
 // Animación genérica de los tests clínicos: trayectoria por pasos (PDR) con el giro real del sensor,
@@ -1017,7 +1024,8 @@ function genReplay(S, fr, sig, cfg) {
         { s: rp.up.e, e: rp.down.s, lab: `Parado ${k + 1}`, det: '' },
         { s: rp.down.s, e: rp.down.e, lab: `Sentarse ${k + 1}`, det: `el sensor detecta: bajada · ${r((rp.down.e - rp.down.s) / FS, 2)} s`, sp: 2 });
     });
-    R.sit = sit; R.props.chair = true; R.reps = reps.length;
+    R.sit = sit; R.props.chair = true; R.reps = reps.length; R.steps = []; R.unit = 'repeticiones';
+    replayExtras(R, S, fr, sig, cfg);
     return R;
   }
   // pasos
@@ -1048,6 +1056,9 @@ function genReplay(S, fr, sig, cfg) {
   const HD = R.head;
   // trayectoria: cada paso avanza stepLen en la dirección que marca el giróscopo
   const L = cfg.inPlace ? 0 : (cfg.stepLen || 0.65);
+  // largo de cada paso (péndulo invertido con la subida y bajada real de la pelvis en ese paso), escalado
+  // para que el promedio sea el largo medido del test (distancia real, 10 m, etc.)
+  const lens = stepLengths(sig, ics, L, cfg.legM || 0.9, !cfg.inPlace && !cfg.stairs && !cfg.fixedLen);
   const big = cfg.stairs ? R.turns.find(t => Math.abs(t.ang) >= 120) : null, mid = big ? (big.s + big.e) / 2 : Infinity;
   const px = new Float32Array(n), py = new Float32Array(n), pz = new Float32Array(n);
   let x = 0, y = 0, z = 0, k = 0;
@@ -1056,7 +1067,7 @@ function genReplay(S, fr, sig, cfg) {
     let v = 0, vz = 0;
     if (ics.length && i >= ics[0] && i <= t1) {
       const g = k < ics.length - 1 ? ics[k + 1] - ics[k] : Math.round(0.5 * FS);
-      if (i < ics[k] + g && g < 1.5 * FS) { v = L / g; if (cfg.stairs) vz = (i > mid ? -0.17 : 0.17) / g; }
+      if (i < ics[k] + g && g < 1.5 * FS) { v = lens[k] / g; if (cfg.stairs) vz = (i > mid ? -0.17 : 0.17) / g; }
     }
     const hr = HD[i] * Math.PI / 180; x += v * Math.cos(hr); y += v * Math.sin(hr); z += vz;
     px[i] = x; py[i] = y; pz[i] = z;
@@ -1074,7 +1085,44 @@ function genReplay(S, fr, sig, cfg) {
   if (cfg.lines && ics.length > 1) R.props.lines = [ics[0], ics[ics.length - 1]];
   if (cfg.cones) R.props.cones = cfg.cones;
   R.inPlace = !!cfg.inPlace;
+  R.steps = ics.map((ic, j) => ({ i: ic, side: cfg.sides && cfg.sides[ic] ? cfg.sides[ic] : (j % 2 ? 'R' : 'L'), len: lens[j] }));
+  R.unit = cfg.stairs ? 'escalones' : 'pasos';
+  replayExtras(R, S, fr, sig, cfg);
   return R;
+}
+// largo de cada paso: altura que sube y baja la pelvis en el paso → péndulo invertido (Zijlstra), normalizado al largo medio L
+function stepLengths(sig, ics, L, legM, vary) {
+  const out = ics.map(() => L); if (!vary || ics.length < 4 || !L) return out;
+  const raw = [];
+  for (let k = 0; k < ics.length; k++) {
+    const i0 = Math.round(ics[k]), i1 = Math.round(k < ics.length - 1 ? ics[k + 1] : ics[k] + (ics[k] - ics[k - 1]));
+    if (i1 - i0 < 0.2 * FS || i1 - i0 > 1.5 * FS) { raw.push(null); continue; }
+    let am = 0; for (let i = i0; i < i1; i++) am += sig.AV[i] || 0; am /= (i1 - i0);
+    let v = 0, vm = 0; const vs = []; for (let i = i0; i < i1; i++) { vs.push(v); vm += v; v += ((sig.AV[i] || 0) - am) * DT; } vm /= vs.length;
+    let d = 0, lo = Infinity, hi = -Infinity; const ds = []; for (const q of vs) { ds.push(d); d += (q - vm) * DT; }
+    const tr = ds[ds.length - 1] / (ds.length - 1 || 1); ds.forEach((x, j) => { const y = x - tr * j; lo = Math.min(lo, y); hi = Math.max(hi, y); });
+    const h = hi - lo; raw.push(h > 0.003 ? 2 * Math.sqrt(Math.max(0, 2 * legM * h - h * h)) : null);
+  }
+  const ok = raw.filter(x => x != null); if (ok.length < 3) return out;
+  const m = median(ok);
+  return raw.map(x => x == null ? L : L * Math.max(0.6, Math.min(1.4, x / m)));
+}
+// Pelvis real para la figura: oblicuidad, rotación e inclinación (sin la deriva), e inclinación lateral del tronco
+function replayExtras(R, S, fr, sig, cfg) {
+  const a = R.a, b = R.b, n = S.length;
+  const sp = R.steps && R.steps.length > 2 ? median(R.steps.slice(1).map((q, j) => q.i - R.steps[j].i)) : 0.55 * FS;
+  const win = Math.max(Math.round(0.8 * FS), Math.round(2 * sp));
+  const lim = (x) => { const y = new Float32Array(n); for (let i = a; i <= Math.min(b, n - 1); i++) y[i] = Math.max(-25, Math.min(25, x[i] || 0)); return y; };
+  R.pel = { rot: lim(detrendAngle(sig.wV, a, b + 1, win)) };
+  if (fr.f) {
+    R.pel.obl = lim(detrendAngle(sig.wAP, a, b + 1, win)); R.pel.tilt = lim(detrendAngle(sig.wML, a, b + 1, win));
+    const lp = [0, 1, 2].map(j => gaussSmooth(Float64Array.from(S, x => x[j]), 0.25)), lat = new Float32Array(n);
+    for (let i = a; i <= b; i++) { const v = nrm([lp[0][i], lp[1][i], lp[2][i]]); lat[i] = Math.asin(Math.max(-1, Math.min(1, dot(v, fr.l)))) * 180 / Math.PI; }
+    let m0 = 0, c0 = 0; for (let i = a; i < Math.min(b, a + FS); i++) { m0 += lat[i]; c0++; } m0 /= c0 || 1;
+    for (let i = a; i <= b; i++) lat[i] = Math.max(-30, Math.min(30, lat[i] - m0));
+    R.latLean = lat;
+  }
+  R.yawRate = R.yaw || gaussSmooth(sig.wV, 0.05);
 }
 
 // ---------- Test de giro ----------
@@ -1491,6 +1539,99 @@ function analyzeHops(S, a, b, mode) {
     res.main = ['Tiempo 6 m', r(tt, 2), 's'];
   }
   res.chart = { type: 'lines', from: Math.max(0, Math.floor(segs[0].to) - FS / 2), to: Math.min(n - 1, Math.ceil(segs[segs.length - 1].ld) + FS / 2), lines: [{ arr: mag, color: '#e8ecf1', lo: 0, hi: 6, label: '|a| (g)' }], spans: segs.map(s => ['', s.to, s.ld, 'fly']), marks: [] };
+  return res;
+}
+
+// Animación de saltos unipodales repetidos (side hop, 6 m, salto en ocho): cada vuelo medido es un salto,
+// la dirección sale del giróscopo (ocho) o del test (de lado a lado / hacia adelante), y el largo de cada salto
+// se reparte según su tiempo de vuelo. En el ocho, la escala sale de la distancia conocida entre los conos.
+function hopReplay(S, fr, sig, a, mode, cfg) {
+  const n = S.length, mag = new Float64Array(n); for (let i = 0; i < n; i++) mag[i] = Math.hypot(S[i][0], S[i][1], S[i][2]);
+  let segs = freefalls(mag, a); if (mode === 'side' && segs.length) { const lim = segs[0].to + 30 * FS; segs = segs.filter(q => q.to < lim); }
+  if (segs.length < 2) return null;
+  const t0 = Math.round(segs[0].to), t1 = Math.round(segs[segs.length - 1].ld), A = Math.max(0, t0 - FS), B = Math.min(n - 1, t1 + FS);
+  const hops = segs.map((q, k) => ({ to: q.to, ld: q.ld, fl: q.dur, ct: k ? (q.to - segs[k - 1].ld) / FS : null }));
+  const R = { kind: 'hop', mode, title: cfg.title || 'Saltos', a: A, b: B, t0, t1, hops, phases: [], props: {}, ics: hops.map(h => Math.round(h.ld)), turns: [], leg: cfg.leg || 'L', unit: 'saltos' };
+  // orientación: integrada del giróscopo; en el ocho se corrige la deriva (cada ocho completo vuelve a la misma dirección)
+  const head = new Float64Array(n); let h = 0; for (let i = t0; i < n; i++) { h += sig.wV[i] * DT; head[i] = h; }
+  if (mode === 'f8') { const tot = head[t1], tgt = 360 * Math.round(tot / 360), dr = (tot - tgt) / Math.max(1, t1 - t0); for (let i = t0; i < n; i++) head[i] -= dr * Math.min(i - t0, t1 - t0); }
+  else for (let i = 0; i < n; i++) head[i] = 0;
+  R.head = head; R.yaw = gaussSmooth(sig.wV, 0.05); R.av = gaussSmooth(sig.F, 0.02); R.mag = mag;
+  // largo de cada salto ∝ tiempo de vuelo (normalizado)
+  const mf = mean(hops.map(q => q.fl)), w = hops.map(q => Math.max(0.6, Math.min(1.4, q.fl / mf)));
+  const px = new Float32Array(n), py = new Float32Array(n), hz = new Float32Array(n), fly = new Uint8Array(n);
+  const P = [[0, 0]];
+  hops.forEach((q, k) => {
+    const mid = Math.round((q.to + q.ld) / 2), hr = head[mid] * Math.PI / 180, last = P[P.length - 1];
+    let dx, dy;
+    if (mode === 'side') { const sg = k % 2 ? -1 : 1; dx = 0; dy = 0.4 * sg; }       // de lado a lado por encima de las líneas
+    else { const L = w[k]; dx = L * Math.cos(hr); dy = L * Math.sin(hr); }
+    P.push([last[0] + dx, last[1] + dy]);
+  });
+  // escala: 6 m entre el primer despegue y el último aterrizaje; en el ocho, la distancia entre los centros de los dos rulos
+  let sc = 1, cones = null;
+  if (mode === 'six') { const d = Math.hypot(P[P.length - 1][0], P[P.length - 1][1]); sc = d > 0 ? (cfg.dist || 6) / d : 1; }
+  if (mode === 'f8') {
+    const lft = [], rgt = []; hops.forEach((q, k) => { const i0 = Math.round(q.ld), i1 = k + 1 < hops.length ? Math.round(hops[k + 1].ld) : i0; const dh = head[i1] - head[i0]; (dh > 8 ? lft : dh < -8 ? rgt : []).push(P[k + 1]); });
+    if (lft.length && rgt.length) { const cL = [mean(lft.map(p => p[0])), mean(lft.map(p => p[1]))], cR = [mean(rgt.map(p => p[0])), mean(rgt.map(p => p[1]))], d = Math.hypot(cL[0] - cR[0], cL[1] - cR[1]);
+      if (d > 0.2) { sc = (cfg.coneDist || 5) / d; cones = [cL, cR]; } }
+  }
+  P.forEach(p => { p[0] *= sc; p[1] *= sc; }); if (cones) cones.forEach(p => { p[0] *= sc; p[1] *= sc; });
+  R.hopLen = hops.map((q, k) => Math.hypot(P[k + 1][0] - P[k][0], P[k + 1][1] - P[k][1]));
+  for (let i = 0; i < n; i++) { px[i] = P[0][0]; py[i] = P[0][1]; }
+  hops.forEach((q, k) => {
+    const s0 = Math.round(q.to), e0 = Math.round(q.ld), L = Math.max(1, e0 - s0), hgt = Math.min(0.35, G * q.fl * q.fl / 8);
+    for (let i = s0; i <= e0 && i < n; i++) { const u = (i - s0) / L; px[i] = P[k][0] + (P[k + 1][0] - P[k][0]) * u; py[i] = P[k][1] + (P[k + 1][1] - P[k][1]) * u; hz[i] = 4 * hgt * u * (1 - u); fly[i] = 1; }
+    const nx = k + 1 < hops.length ? Math.round(hops[k + 1].to) : Math.min(n - 1, e0 + Math.round(0.6 * FS)), C = Math.max(1, nx - e0);
+    for (let i = e0 + 1; i <= nx && i < n; i++) { const u = (i - e0) / C; px[i] = P[k + 1][0]; py[i] = P[k + 1][1]; hz[i] = -(k + 1 < hops.length ? 0.12 : 0.08) * Math.sin(Math.PI * Math.min(1, u * (k + 1 < hops.length ? 1 : 2))); }
+    for (let i = nx + 1; i < n && k === hops.length - 1; i++) { px[i] = P[k + 1][0]; py[i] = P[k + 1][1]; }
+    R.phases.push({ s: s0, e: e0, lab: `Salto ${k + 1}`, det: `el sensor detecta: vuelo ${Math.round(q.fl * 1000)} ms${q.ct != null ? ' · contacto ' + Math.round(q.ct * 1000) + ' ms' : ''}`, sp: 1, fly: 1 });
+  });
+  // primer impulso: flexión antes del primer despegue
+  for (let i = Math.max(A, t0 - Math.round(0.35 * FS)); i < t0; i++) hz[i] = -0.12 * Math.sin(Math.PI * (i - (t0 - 0.35 * FS)) / (0.35 * FS));
+  R.px = px; R.py = py; R.pz = new Float32Array(n); R.hz = hz; R.fly = fly;
+  if (mode === 'f8') {   // giros (rulos) para la línea de fases y las tarjetas
+    R.turns = detectTurns(sig.wV, t0, t1, 120).map(t => ({ s: t.s, e: t.e, ang: t.angle, pk: t.peak }));
+    R.turns.forEach((t, j) => R.phases.push({ s: t.s, e: t.e, lab: `Giro ${j + 1} ${t.ang > 0 ? 'izq.' : 'der.'}`, det: `el sensor detecta: giro ${r(Math.abs(t.ang), 0)}° · pico ${r(t.pk, 0)} °/s`, sp: 2, turn: 1 }));
+    R.props.cones = cones;
+  }
+  if (mode === 'side') R.props.sideLines = true;
+  if (mode === 'six') R.props.lines6 = [P[0], P[P.length - 1]];
+  R.steps = hops.map((q, k) => ({ i: Math.round(q.ld), side: R.leg, len: R.hopLen[k] }));
+  R.lean = leanOf(S, fr, A, B);
+  replayExtras(R, S, fr, sig, cfg);
+  return R;
+}
+function hopPose(R, i) {
+  const k = Math.max(R.a, Math.min(R.b, Math.round(i)));
+  const ph = R.phases.filter(q => k >= q.s && k < q.e), tp = ph.find(q => q.turn), fp = ph.find(q => q.fly);
+  let lab, det = '';
+  if (k < R.t0) lab = 'Quieto'; else if (k > R.t1 + 0.3 * FS) { lab = 'Fin'; det = 'fin del test'; }
+  else if (tp) { lab = tp.lab; det = fp ? fp.det : tp.det; }
+  else if (fp) { lab = 'Vuelo'; det = fp.det; } else lab = 'Contacto';
+  return { x: R.px[k], y: R.py[k], z: 0, hz: R.hz[k], fly: R.fly[k], s: 0, hd: (R.head[k] || 0) * Math.PI / 180, ph: 0, amp: 0, lean: R.lean[k] || 0, lab, det };
+}
+// Salto en ocho a una pierna (figure-of-8 hop test): dos conos a 5 m, una vuelta completa al ocho lo más rápido posible
+function analyzeF8(S, fr, sig, a, b, cfg) {
+  const R = hopReplay(S, fr, sig, a, 'f8', cfg);
+  if (!R) return { error: 'No se detectaron saltos.' };
+  const res = newRes(), T = res.T, H = R.hops, ct = H.filter(h => h.ct != null && h.ct < 1).map(h => h.ct), tt = (R.t1 - R.t0) / FS;
+  const path = R.hopLen.reduce((x, y) => x + y, 0), loops = R.turns.filter(t => Math.abs(t.ang) >= 200);
+  T('Tiempo', tt, 's', 2, true); T('Saltos', H.length, '', 0); T('Contacto medio', mean(ct) * 1000, 'ms', 0); T('Vuelo medio', mean(H.map(h => h.fl)) * 1000, 'ms', 0);
+  if (R.props.cones) { T('Recorrido estimado', path, 'm', 1, false, true); T('Velocidad media estimada', path / tt, 'm/s', 2, false, true); }
+  // contacto en los giros vs en las rectas: cuánto frena el cambio de dirección
+  const inT = (h) => R.turns.some(t => h.to >= t.s && h.to <= t.e);
+  const cT = H.filter(h => h.ct != null && h.ct < 1 && inT(h)).map(h => h.ct), cS = H.filter(h => h.ct != null && h.ct < 1 && !inT(h)).map(h => h.ct);
+  if (cT.length && cS.length) { T('Contacto en los giros', mean(cT) * 1000, 'ms', 0, false, true); T('Contacto en las rectas', mean(cS) * 1000, 'ms', 0, false, true); }
+  const tl = R.turns.filter(t => t.ang > 0), tr = R.turns.filter(t => t.ang < 0);
+  if (tl.length && tr.length) { T('Vel. de giro pico hacia la izquierda', mean(tl.map(t => t.pk)), '°/s', 0, false, true); T('Vel. de giro pico hacia la derecha', mean(tr.map(t => t.pk)), '°/s', 0, false, true); }
+  res.table = { head: ['Giro', 'Sentido', 'Ángulo', 'Pico', 'Duración'], rows: R.turns.map((t, j) => [String(j + 1), t.ang > 0 ? 'izquierda' : 'derecha', r(Math.abs(t.ang), 0) + '°', r(t.pk, 0) + ' °/s', r((t.e - t.s) / FS, 2) + ' s']) };
+  if (!loops.length) res.warn.push('No se detectaron los dos rulos del ocho: revisá que el recorrido rodee los conos.');
+  if (!R.props.cones) res.warn.push('No se pudo ubicar los conos: el recorrido y la velocidad no se estiman.');
+  res.warn.push(`El tiempo va del primer despegue al último aterrizaje. El recorrido se estima con el giro del sensor y la distancia entre conos (${cfg.coneDist || 5} m).`);
+  res.main = ['Tiempo', r(tt, 2), 's'];
+  const mag = R.mag; res.chart = { type: 'lines', from: R.a, to: R.b, lines: [{ arr: mag, color: '#e8ecf1', lo: 0, hi: 6, label: '|a| (g)' }], spans: H.map(h => ['', h.to, h.ld, 'fly']), marks: [] };
+  res.replay = R;
   return res;
 }
 
@@ -2231,6 +2372,15 @@ const AN = (() => {
     return groundLine(GROUND) + `<line x1="70" y1="186" x2="70" y2="214" stroke="#18c29c" stroke-width="3"/><line x1="270" y1="186" x2="270" y2="214" stroke="#f0a63a" stroke-width="3"/>` + tag(284, 182, '6 m') +
       `<g transform="translate(${dx.toFixed(1)} 0)">${drawFigure(Object.assign({}, p, { px: 150 }), {})}</g>` + label('Lo más rápido posible en una pierna');
   } };
+  // salto en ocho: vista de arriba, el punto recorre el ocho alrededor de los dos conos
+  ANIMS.F8HOP = { thumbT: 0.8, draw: (t) => {
+    const P = (u) => { const a = 2 * Math.PI * u; return [160 + 95 * Math.sin(a), 120 + 42 * Math.sin(2 * a)]; };
+    let d = ''; for (let j = 0; j <= 80; j++) { const [x, y] = P(j / 80); d += (j ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1); }
+    const u = (t / 4) % 1, [x, y] = P(u), hop = Math.abs(Math.sin(Math.PI * t * 2.6)) * 7;
+    const cn = (cx) => `<path d="M${cx - 9} 132 L${cx} 108 L${cx + 9} 132 Z" fill="#e8701c"/>`;
+    return `<path d="${d}" fill="none" stroke="#3a4352" stroke-width="3" stroke-dasharray="5 6"/>` + cn(105) + cn(215) +
+      `<circle cx="${x.toFixed(1)}" cy="${(y - hop).toFixed(1)}" r="9" fill="#18c29c"/><ellipse cx="${x.toFixed(1)}" cy="${(y + 7).toFixed(1)}" rx="8" ry="3" fill="rgba(0,0,0,.3)"/>` + tag(160, 182, 'conos a 5 m') + label('Ocho saltando en una pierna');
+  } };
   const oneLegSit = (keys) => keys.map(([t, p]) => [t, Object.assign({}, p, { hR: Math.max(p.hL || 0, 40), kR: 8, aR: 0 }, p.g === 'B' ? { g: 'L' } : {})]);
   ANIMS.SLSTS = { thumbT: 1.4, draw: (t) => groundLine(GROUND) + chair(110) + drawFigure(tween(oneLegSit(stsKeys), t), {}) + label('Una pierna · repeticiones en 30 s') };
   // Fukuda: marcha en el lugar con ojos cerrados (gira de a poco)
@@ -2367,6 +2517,8 @@ const GUIDE = {
          errors: ['Abrir los ojos.', 'Mover el tronco.', 'No quedarse quieto en el centro.'] },
   SIDEHOP: { steps: ['Dos líneas paralelas en el piso separadas 30 cm.', 'Parado en una pierna al costado de las líneas, quieto.', 'Al "¡Ya!" saltá de lado a lado por encima de las dos líneas lo más rápido posible durante 30 s.', 'Repetí con la otra pierna: la app calcula el LSI.'],
              errors: ['Pisar las líneas (restá esos saltos).', 'Apoyar el otro pie.', 'Saltos muy cortos que no pasan las líneas.'] },
+  F8HOP: { steps: ['Dos conos separados 5 m.', 'Parado en una pierna al lado de un cono, quieto.', 'Al "¡Ya!" recorré el ocho saltando en esa pierna: rodeá un cono, cruzá al otro, rodealo y volvé a la salida, lo más rápido posible.', 'Al final quedate quieto: termina solo. Repetí con la otra pierna: la app calcula el LSI.'],
+          errors: ['Apoyar el otro pie (repetí el intento).', 'Cortar camino sin rodear los conos.', 'Arrancar sin estar quieto (el tiempo arranca en el primer despegue).'] },
   HOP6: { steps: ['Marcá 6 m en el piso.', 'Parado en una pierna en la salida, quieto.', 'Al "¡Ya!" recorré los 6 m saltando en esa pierna lo más rápido posible.', 'Al final quedate quieto: termina solo. Repetí con la otra pierna.'],
           errors: ['Apoyar el otro pie.', 'Frenar en el medio.'] },
   SLSTS: { steps: ['Silla de ~46 cm sin apoyabrazos contra la pared.', 'Sentado con un solo pie apoyado, el otro adelante sin tocar el piso, brazos cruzados.', 'Al "¡Ya!" pararse y sentarse con esa pierna la mayor cantidad de veces en 30 s.', 'Repetí con la otra pierna: la app calcula el LSI.'],
@@ -2505,6 +2657,8 @@ const TESTS = {
            help: 'En una pierna, saltá lateralmente por encima de dos líneas separadas 30 cm, lo más rápido posible durante 30 s.' },
   HOP6:  { cat: 'Retorno al deporte', name: 'Salto unipodal cronometrado 6 m', kind: 'hop6', calib: 'stand', stop: 'still', side: true,
            help: 'En una pierna, recorré 6 m saltando lo más rápido posible. Quedate quieto al final: termina solo.' },
+  F8HOP: { cat: 'Retorno al deporte', name: 'Salto en ocho a una pierna', kind: 'f8hop', calib: 'stand', stop: 'still', side: true,
+           help: 'En una pierna, recorré un ocho alrededor de dos conos separados 5 m, lo más rápido posible. Quedate quieto al final: termina solo.' },
   SLSTS: { cat: 'Retorno al deporte', name: 'Sentarse y pararse a una pierna (30 s)', kind: 'sts', stsMode: 'STS30', calib: 'sit', stop: 'time', secs: 30, orient: true, side: true,
            help: 'Silla de ~46 cm, sentado con un solo pie apoyado y brazos cruzados. Al "¡Ya!" pararse y sentarse con esa pierna la mayor cantidad de veces en 30 s.' },
   KJPE:  { cat: 'Retorno al deporte', name: 'Reposición de rodilla (JPE)', kind: 'jpe', jpe: 'target', calib: 'pos', stop: 'manual', side: true,
@@ -2612,7 +2766,7 @@ const PROGRAMS = [
     sum: { label: 'Puntaje mBESS (errores totales, 0–30)', steps: [0, 1, 2] } },
   { id: 'rts-rodilla', name: 'Retorno al deporte · rodilla', desc: 'Batería de vuelta al deporte (LCA, menisco, tobillo): saltos unipodales, side hop, salto de 6 m, fuerza unipodal y propiocepción, con asimetría izquierda/derecha.', steps: [
     { t: 'CMJU', n: 3, side: 'L' }, { t: 'CMJU', n: 3, side: 'R' }, { t: 'DJU', n: 3, side: 'L' }, { t: 'DJU', n: 3, side: 'R' }, { t: 'SIDEHOP', side: 'L' }, { t: 'SIDEHOP', side: 'R' },
-    { t: 'HOP6', side: 'L' }, { t: 'HOP6', side: 'R' }, { t: 'SLSTS', side: 'L' }, { t: 'SLSTS', side: 'R' }, { t: 'KJPE', side: 'L' }, { t: 'KJPE', side: 'R' }] },
+    { t: 'HOP6', side: 'L' }, { t: 'HOP6', side: 'R' }, { t: 'F8HOP', side: 'L' }, { t: 'F8HOP', side: 'R' }, { t: 'SLSTS', side: 'L' }, { t: 'SLSTS', side: 'R' }, { t: 'KJPE', side: 'L' }, { t: 'KJPE', side: 'R' }] },
   { id: 'rts-hombro', name: 'Retorno al deporte · hombro', desc: 'Estabilidad en cadena cerrada (CKCUEST) y movilidad de hombro.', steps: [
     { t: 'CKC' }, { t: 'ROM', mv: 'Flexión de hombro' }, { t: 'ROM', mv: 'Abducción de hombro' }, { t: 'ROM', mv: 'Rotación externa de hombro (supino)' }, { t: 'ROM', mv: 'Rotación interna de hombro (supino)' }] },
   { id: 'mcgill', name: 'Batería de McGill (core)', desc: 'Resistencia de flexores, extensores y laterales del tronco hasta el fallo, con las relaciones de McGill.', steps: [
@@ -2644,7 +2798,7 @@ const GROUPS = [
   { id: 'equilibrio', name: 'Equilibrio y vestibular', icon: 'BAL', items: ['BAL', 'FUKUDA', 'FSST', ['YBAL', null, 'L'], ['YBAL', null, 'R']] },
   { id: 'marcha', name: 'Marcha y carrera', icon: 'RUN', items: ['WALK', 'RUN'] },
   { id: 'conmocion', name: 'Conmoción (SCAT6)', icon: 'MBESS:TAN', items: [['MBESS', 0], ['MBESS', 1], ['MBESS', 2], 'TANDG', 'TANDGDT', 'CRP'] },
-  { id: 'rts', name: 'Retorno al deporte', icon: 'SIDEHOP', items: [['SIDEHOP', null, 'L'], ['SIDEHOP', null, 'R'], ['HOP6', null, 'L'], ['HOP6', null, 'R'], ['SLSTS', null, 'L'], ['SLSTS', null, 'R'], ['KJPE', null, 'L'], ['KJPE', null, 'R'], 'CKC'] },
+  { id: 'rts', name: 'Retorno al deporte', icon: 'SIDEHOP', items: [['SIDEHOP', null, 'L'], ['SIDEHOP', null, 'R'], ['HOP6', null, 'L'], ['HOP6', null, 'R'], ['F8HOP', null, 'L'], ['F8HOP', null, 'R'], ['SLSTS', null, 'L'], ['SLSTS', null, 'R'], ['KJPE', null, 'L'], ['KJPE', null, 'R'], 'CKC'] },
   { id: 'clinicos', name: 'Tests clínicos', icon: 'TUG', items: ['W10', 'TUG', 'W6', 'W2', 'TURN', 'STS5', 'STS30', 'DTG', 'FIG8', 'STAIR'] },
   { id: 'scrum', name: 'Scrum', icon: 'SCRUM', items: ['SCRUM'] },
   { id: 'otros', name: 'Registro libre', icon: 'FREE', items: ['FREE'] },
@@ -3035,7 +3189,8 @@ function analyzeTest(r0, a, t) {
       if (t.kind === 'w10') L = (parseFloat($('dist').value) || 10) / Math.max(1, n10 - 1);
       if (t.kind === 'w6') { const real = parseFloat($('dist').value); L = real > 0 && n10 ? real / n10 : res.len || 0.65; }
       if (t.kind === 'gait') L = res.len || (t.run ? 1.0 : 0.7);
-      res.replay = genReplay(S, fr, sig, { title: t.name, t0: sp[0], t1: sp[1], ics: res.g && res.g.pk, stepLen: L, turnMin: 90, lines: t.kind === 'w10', run: !!t.run, corridor: true });
+      const sides = {}; if (res.g && res.g.steps) res.g.steps.forEach(q => { sides[Math.round(q.ic)] = q.side; });
+      res.replay = genReplay(S, fr, sig, { title: t.name, t0: sp[0], t1: sp[1], ics: res.g && res.g.pk, stepLen: L, turnMin: 90, lines: t.kind === 'w10', run: !!t.run, corridor: true, sides, legM: leg, fixedLen: !!t.run });
     } catch (e) { console.warn('animación', e); }
     return withTitle(res, t);
   }
@@ -3043,12 +3198,16 @@ function analyzeTest(r0, a, t) {
   if (t.kind === 'bess') return withTitle(analyzeBESS(S, fr, sig, calB, Math.min(S.length, calB + 20 * FS)), t);
   if (t.kind === 'timed') {
     const res = analyzeTimed(S, fr, sig, calB, S.length, t.timed || {}); if (!res.error && t.dual) dualCost(res, a, t.dual, res.main[1], true);
-    if (!res.error) try { const tm = t.timed || {}, fsst = r0.test === 'FSST', tand = /^TANDG/.test(r0.test); res.replay = genReplay(S, fr, sig, { title: t.name, calEnd: calB, stepLen: tm.stairs ? 0.28 : tand ? 0.27 : 0.6, inPlace: fsst, corridor: tand || !!tm.turn, stairs: !!tm.stairs, turnMin: tm.turnMin || 90, minStep: tm.minStep }); } catch (e) { console.warn('animación', e); }
+    if (!res.error) try { const tm = t.timed || {}, fsst = r0.test === 'FSST', tand = /^TANDG/.test(r0.test); res.replay = genReplay(S, fr, sig, { title: t.name, calEnd: calB, stepLen: tm.stairs ? 0.28 : tand ? 0.27 : 0.6, inPlace: fsst, corridor: tand || !!tm.turn, stairs: !!tm.stairs, turnMin: tm.turnMin || 90, minStep: tm.minStep, legM: leg, fixedLen: tand }); } catch (e) { console.warn('animación', e); }
     return withTitle(res, t);
   }
   if (t.kind === 'jpe') return withTitle(analyzeJPE(S, fr, calB, S.length, t.jpe), t);
-  if (t.kind === 'sidehop') return withTitle(analyzeHops(S, calB, S.length, 'side'), t);
-  if (t.kind === 'hop6') return withTitle(analyzeHops(S, calB, S.length, 'six'), t);
+  if (t.kind === 'sidehop' || t.kind === 'hop6') {
+    const res = analyzeHops(S, calB, S.length, t.kind === 'sidehop' ? 'side' : 'six');
+    if (!res.error) try { res.replay = hopReplay(S, fr, sig, calB, t.kind === 'sidehop' ? 'side' : 'six', { title: t.name, leg: side, dist: 6 }); } catch (e) { console.warn('animación', e); }
+    return withTitle(res, t);
+  }
+  if (t.kind === 'f8hop') return withTitle(analyzeF8(S, fr, sig, calB, S.length, { title: t.name, leg: side, coneDist: 5 }), t);
   if (t.kind === 'ckc') return withTitle(analyzeCKC(S, sig, calB, S.length, a.mass), t);
   if (t.kind === 'ybal') return withTitle(analyzeYBal(S, fr, sig, calB, S.length, ['ybA', 'ybPM', 'ybPL', 'ybLL'].map(k => parseFloat(String($(k).value).replace(',', '.')))), t);
   if (t.kind === 'scrum') return withTitle(analyzeScrum(S, fr, sig, calB, r0.cueAt || [], {}), t);
@@ -3189,10 +3348,10 @@ function showGeneric(res, entry, t) {
   else $('phaseLegend').classList.remove('hide');
 }
 // ===================== Animación de los tests clínicos =====================
-const tug = { R: null, i: 0, play: false, spd: 1, last: 0, raf: 0, cam: null };
+const tug = { R: null, i: 0, play: false, spd: 1, last: 0, raf: 0, cam: null, pg: 1, view: '3d', hud: true };
 const SPEEDS_S = [1, 0.5, 0.25], SPEEDS_L = [1, 2, 4, 8, 16, 0.5];
 function tugSet(R) {
-  cancelAnimationFrame(tug.raf); tug.play = false; tug.R = R || null; tug.cam = null;
+  cancelAnimationFrame(tug.raf); tug.play = false; tug.R = R || null; tug.cam = null; tug.view = '3d'; tugViewBtns();
   $('tugBox').classList.toggle('hide', !R); $('tugPlay').textContent = '▶ Reproducir';
   if (!R) return;
   R._long = (R.t1 - R.t0) / FS > 40; tug.spd = R._long ? 4 : 1; $('tugSpd').textContent = tug.spd + '×';
@@ -3310,8 +3469,9 @@ function genPose(R, i) {
 }
 function tugDraw() {
   const R = tug.R; if (!R) return;
-  const pose = R.kind === 'tug' ? tugPose : R.kind === 'vert' ? vertPose : genPose;
-  const cv = $('tugCv'), W = cv.clientWidth || 360, HS = Math.round(W * (R.kind === 'vert' ? 0.75 : 0.6)), HC = 190, H = HS + HC;
+  const pose = R.kind === 'tug' ? tugPose : R.kind === 'vert' ? vertPose : R.kind === 'hop' ? hopPose : genPose;
+  const cv = $('tugCv'), W = cv.clientWidth || 360, HUD = R.kind !== 'vert' && tug.hud, HS = Math.round(W * (R.kind === 'vert' ? 0.75 : HUD ? 0.7 : 0.6)), HC = HUD ? 206 : 190, H = HS + HC, PO = HUD ? 16 : 0;
+  tug.lay = { W, HS, H, PO };
   cv.style.height = H + 'px'; const { x: c } = setupCanvas(cv);
   c.clearRect(0, 0, W, H);
   const ps = pose(R, tug.i);
@@ -3322,6 +3482,7 @@ function tugDraw() {
     if (R.kind === 'tug') { x1 = Math.max(x1, 3.1); x0 = Math.min(x0, -0.5); }
     if (R.kind === 'vert') { x0 = -1; x1 = 1; y0 = -0.8; y1 = 0.8; }
     if (R.props && R.props.chair) x0 = Math.min(x0, -0.5);
+    if (R.kind === 'hop') { x0 -= 0.6; x1 += 0.6; y0 -= 0.6; y1 += 0.6; }
     R._bb = { x0, x1, y0, y1, z1, ext: Math.max(x1 - x0, y1 - y0, 2.4) };
   }
   const bb = R._bb, follow = bb.ext > 16, VT = R.kind === 'vert';
@@ -3329,16 +3490,21 @@ function tugDraw() {
   if (VT) T = [-0.1, 0, 1.1 + (R.box || 0) / 2];
   else if (follow) T = [ps.x, ps.y, ps.z + 0.8];
   else T = [(bb.x0 + bb.x1) / 2, (bb.y0 + bb.y1) / 2, 0.75 + bb.z1 / 2];
-  const dist = VT ? 4.6 : follow ? 6 : bb.ext * 0.85 + 3.4, dv = VT ? nrm([0.3, -1, 0.25]) : nrm([-0.33, -1, 0.6]);
+  const dv0 = VT ? nrm([0.3, -1, 0.25]) : nrm([-0.33, -1, 0.6]);
+  if (!tug.cam) tug.cam = { az: Math.atan2(dv0[1], dv0[0]), el: Math.asin(dv0[2]), zoom: 1 };
+  const cm = tug.cam, dv = [Math.cos(cm.el) * Math.cos(cm.az), Math.cos(cm.el) * Math.sin(cm.az), Math.sin(cm.el)];
+  const dist = (VT ? 4.6 : follow ? 6 : bb.ext * 0.85 + 3.4) * (cm.el > 1.2 ? 1.15 : 1) / cm.zoom;
+  const cardW = HUD ? Math.min(150, Math.max(112, W * 0.36)) : 0, CX = HUD ? (W - cardW - 8) / 2 : W / 2;
   const C = [T[0] + dv[0] * dist, T[1] + dv[1] * dist, T[2] + dv[2] * dist], fw = nrm([T[0] - C[0], T[1] - C[1], T[2] - C[2]]);
-  const rt = nrm(cross(fw, [0, 0, 1])), up = cross(rt, fw), f = W * 1.0;
-  const pj = (p) => { const d = [p[0] - C[0], p[1] - C[1], p[2] - C[2]], z = Math.max(0.2, dot(d, fw)); return [W / 2 + f * dot(d, rt) / z, HS * 0.6 - f * dot(d, up) / z, z]; };
+  const rt = Math.abs(fw[2]) > 0.995 ? nrm(cross(fw, [Math.cos(cm.az), Math.sin(cm.az), 0])) : nrm(cross(fw, [0, 0, 1])), up = cross(rt, fw), f = (HUD ? W - cardW - 8 : W) * 1.0;
+  const pj = (p) => { const d = [p[0] - C[0], p[1] - C[1], p[2] - C[2]], z = Math.max(0.2, dot(d, fw)); return [CX + f * dot(d, rt) / z, HS * 0.6 - f * dot(d, up) / z, z]; };
   const line = (pts, col, lw) => { c.strokeStyle = col; c.lineWidth = lw; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath(); pts.forEach((p, k) => { const q = pj(p); k ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); }); c.stroke(); };
   // título y fase
   c.fillStyle = '#1d2433'; c.font = 'bold 15px sans-serif'; c.textAlign = 'left'; c.fillText(R.title || 'Test', 12, 22);
   c.fillStyle = '#6b7383'; c.font = '11px monospace'; c.fillText((Math.max(0, (tug.i - R.t0) / FS)).toFixed(2) + ' s', 12, 37);
-  c.textAlign = 'right'; c.fillStyle = '#2b6cd4'; c.font = 'bold 14px sans-serif'; c.fillText(ps.lab, W - 12, 22);
-  c.fillStyle = '#6b7383'; c.font = '11px sans-serif'; if (ps.det) c.fillText(ps.det, W - 12, 37);
+  if (!HUD) { c.textAlign = 'right'; c.fillStyle = '#2b6cd4'; c.font = 'bold 14px sans-serif'; c.fillText(ps.lab, W - 12, 22);
+    c.fillStyle = '#6b7383'; c.font = '11px sans-serif'; if (ps.det) c.fillText(ps.det, W - 12, 37); }
+  else if (ps.det) { c.textAlign = 'left'; c.fillStyle = '#6b7383'; c.font = '11px sans-serif'; c.fillText(fitTxtC(c, ps.det, W - cardW - 26), 12, HS - 10); }
   // piso
   const gs = follow ? 1 : 0.5, gx0 = Math.floor((follow ? T[0] - 6 : bb.x0 - 1) / gs) * gs, gx1 = Math.ceil((follow ? T[0] + 6 : bb.x1 + 1) / gs) * gs;
   const gy0 = Math.floor((follow ? T[1] - 6 : bb.y0 - 1) / gs) * gs, gy1 = Math.ceil((follow ? T[1] + 6 : bb.y1 + 1) / gs) * gs;
@@ -3352,13 +3518,13 @@ function tugDraw() {
     line([[A[0], A[1], zz], [B[0], B[1], zz]], '#a0a8b5', 1.5); line([[A[0], A[1], Math.max(0, zz - 0.17)], [A[0], A[1], zz]], '#a0a8b5', 1); line([[B[0], B[1], Math.max(0, zz - 0.17)], [B[0], B[1], zz]], '#a0a8b5', 1); });
   // recorrido completo (tenue) y hecho (naranja)
   if (!R._path) { R._path = []; const st = Math.max(2, Math.round((R.t1 - R.t0) / 2500)); for (let k = R.t0; k <= R.t1; k += st) { const q = pose(R, k); R._path.push([q.x, q.y, q.z + 0.005, k]); } }
-  if (!(R.sit) && R.kind !== 'vert') { line(R._path, '#f2c9a8', 2); const dn = R._path.filter(p => p[3] <= tug.i); if (dn.length > 1) line(dn, '#d9621f', 2.5); }
+  if (!(R.sit) && R.kind !== 'vert' && !(R.props && R.props.sideLines)) { line(R._path, '#f2c9a8', 2); const dn = R._path.filter(p => p[3] <= tug.i); if (dn.length > 1) line(dn, '#d9621f', 2.5); }
   // utilería
   const chair = (cx, cy) => { const ch = (pts) => line(pts, '#8a93a3', 2), sx0 = cx - 0.42, sx1 = cx + 0.02, sy0 = cy - 0.22, sy1 = cy + 0.22, sz = 0.46;
     ch([[sx0, sy0, sz], [sx1, sy0, sz], [sx1, sy1, sz], [sx0, sy1, sz], [sx0, sy0, sz]]);
     [[sx0, sy0], [sx1, sy0], [sx1, sy1], [sx0, sy1]].forEach(([a, b]) => ch([[a, b, 0], [a, b, sz]]));
     ch([[sx0, sy0, sz], [sx0 - 0.04, sy0, 0.95], [sx0 - 0.04, sy1, 0.95], [sx0, sy1, sz]]); };
-  const cone = (x, y) => { const cb = pj([x, y, 0]), ct = pj([x, y, 0.32]), cw = 0.1 * f / cb[2]; c.fillStyle = '#e8701c'; c.beginPath(); c.moveTo(ct[0], ct[1]); c.lineTo(cb[0] - cw, cb[1]); c.lineTo(cb[0] + cw, cb[1]); c.closePath(); c.fill(); };
+  const cone = (x, y) => { const cb = pj([x, y, 0]), ct = pj([x, y, 0.32]), cw = 0.1 * f / cb[2]; c.fillStyle = 'rgba(232,112,28,.35)'; c.beginPath(); c.arc(cb[0], cb[1], Math.max(3, 0.13 * f / cb[2]), 0, 7); c.fill(); c.fillStyle = '#e8701c'; c.beginPath(); c.moveTo(ct[0], ct[1]); c.lineTo(cb[0] - cw, cb[1]); c.lineTo(cb[0] + cw, cb[1]); c.closePath(); c.fill(); };
   if (R.kind === 'vert') {
     if (R.box) { const bx0 = -0.78, bx1 = -0.22, by0 = -0.3, by1 = 0.3, bz = R.box, bl = (pts) => line(pts, '#8a93a3', 2);
       bl([[bx0, by0, bz], [bx1, by0, bz], [bx1, by1, bz], [bx0, by1, bz], [bx0, by0, bz]]); [[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]].forEach(([a, b]) => bl([[a, b, 0], [a, b, bz]])); }
@@ -3367,32 +3533,53 @@ function tugDraw() {
   } else if (R.kind === 'tug') {
     chair(0, 0); cone(2.95, R.side1 * 0.16);
     const tag = pj([3.0, -0.75, 0]); c.fillStyle = '#8a93a3'; c.font = '11px sans-serif'; c.textAlign = 'center'; c.fillText('3 m', tag[0], tag[1]);
+  } else if (R.kind === 'hop') {
+    if (R.props.cones) R.props.cones.forEach(([x, y]) => cone(x, y));
+    if (R.props.sideLines) [-0.15, 0.15].forEach(yy => line([[-0.7, yy, 0.005], [0.7, yy, 0.005]], '#18c29c', 3));
+    if (R.props.lines6) R.props.lines6.forEach(([x, y], j) => { const hr = (R.head[R.t0] || 0) * Math.PI / 180, lx = -Math.sin(hr), ly = Math.cos(hr);
+      line([[x - lx * 0.8, y - ly * 0.8, 0.005], [x + lx * 0.8, y + ly * 0.8, 0.005]], j ? '#f0a63a' : '#18c29c', 3);
+      const tg = pj([x + lx * 1.0, y + ly * 1.0, 0]); c.fillStyle = '#2a5db0'; c.font = 'bold 11px sans-serif'; c.textAlign = 'center'; c.fillText(j ? '6 m' : 'salida', tg[0], tg[1]); });
   } else {
     if (R.props.chair) chair(0, 0);
     if (R.props.lines) R.props.lines.forEach((k, j) => { const q = pose(R, k), d = [Math.cos(q.hd), Math.sin(q.hd)], l = [-d[1], d[0]];
       line([[q.x - l[0] * 0.8, q.y - l[1] * 0.8, 0.005], [q.x + l[0] * 0.8, q.y + l[1] * 0.8, 0.005]], '#2a5db0', 3);
       const tg = pj([q.x + l[0] * 1.0, q.y + l[1] * 1.0, 0]); c.fillStyle = '#2a5db0'; c.font = 'bold 11px sans-serif'; c.textAlign = 'center'; c.fillText(j ? 'llegada' : 'salida', tg[0], tg[1]); });
   }
+  // huellas: dónde apoyó cada pie (izq. celeste, der. azul), las ya dadas
+  if (R.kind !== 'vert' && !R.sit && R.steps && R.steps.length && !R.inPlace) {
+    if (!R._feet) R._feet = R.steps.map(st => { const q = pose(R, st.i), sg = st.side === 'L' ? 1 : -1, ox = -Math.sin(q.hd) * 0.11 * sg, oy = Math.cos(q.hd) * 0.11 * sg;
+      return { i: st.i, x: q.x + ox, y: q.y + oy, z: q.z, hd: q.hd, side: st.side }; });
+    R._feet.forEach(ft => { if (ft.i > tug.i) return; const cx = Math.cos(ft.hd), sx = Math.sin(ft.hd), P = (u, v) => pj([ft.x + cx * u - sx * v, ft.y + sx * u + cx * v, ft.z + 0.004]);
+      const pts = [P(0.13, 0), P(0.06, 0.05), P(-0.1, 0.045), P(-0.13, 0), P(-0.1, -0.045), P(0.06, -0.05)];
+      c.fillStyle = ft.side === 'L' ? 'rgba(143,179,230,.85)' : 'rgba(42,93,176,.85)'; c.beginPath(); pts.forEach((q, j) => j ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])); c.closePath(); c.fill(); });
+  }
   // ---- figura ----
-  const { x: px, y: py, z: pz, s, hd, ph, amp } = ps, lean = ps.lean * Math.PI / 180;
+  const { x: px, y: py, z: pz, s, hd, ph, amp } = ps;
+  const kk = Math.max(R.a, Math.min(R.b, Math.round(tug.i))), PG = tug.pg, PEL = R.pel && !VT;
+  const pRot = PEL ? (R.pel.rot[kk] || 0) * PG * Math.PI / 180 : 0, pObl = PEL && R.pel.obl ? (R.pel.obl[kk] || 0) * PG * Math.PI / 180 : 0;
+  const pTilt = PEL && R.pel.tilt ? (R.pel.tilt[kk] || 0) * PG : 0, latL = PEL && R.latLean ? (R.latLean[kk] || 0) * Math.PI / 180 : 0;
+  const lean = (ps.lean + pTilt) * Math.PI / 180;
   const d = [Math.cos(hd), Math.sin(hd), 0], l = [-Math.sin(hd), Math.cos(hd), 0];
   const add = (a, ...v) => v.reduce((o, [k, w]) => [o[0] + k[0] * w, o[1] + k[1] * w, o[2] + k[2] * w], a);
+  // eje de la pelvis con la rotación y la oblicuidad medidas (positivo: cadera izquierda adelante / arriba)
+  const lh = [l[0] * Math.cos(pRot) - d[0] * Math.sin(pRot), l[1] * Math.cos(pRot) - d[1] * Math.sin(pRot), 0];
+  const hipAt = (side) => add(pel, [lh, 0.1 * side * Math.cos(pObl)], [[0, 0, 1], 0.1 * side * Math.sin(pObl)]);
   const Zu = [0, 0, 1], RUN = !!R.run;
   const bob = RUN ? -0.045 * Math.cos(2 * Math.PI * ph) * amp : 0;
-  const hipZ = VT ? pz + 0.95 + ps.hz : pz + 0.95 - (0.95 - 0.5) * s + bob, pel = VT ? [px - 0.32 * Math.max(0, -ps.hz), py, hipZ] : [px - 0.2 * s, py, hipZ];
-  const sh = add(pel, [d, 0.52 * Math.sin(lean)], [Zu, 0.52 * Math.cos(lean)]);
-  const hdp = add(pel, [d, 0.72 * Math.sin(lean)], [Zu, 0.72 * Math.cos(lean)]);
+  const HOPK = R.kind === 'hop', hipZ = VT || HOPK ? pz + 0.95 + ps.hz : pz + 0.95 - (0.95 - 0.5) * s + bob, pel = VT ? [px - 0.32 * Math.max(0, -ps.hz), py, hipZ] : [px - 0.2 * s, py, hipZ];
+  const tv = [d[0] * Math.sin(lean) * Math.cos(latL) + l[0] * Math.sin(latL), d[1] * Math.sin(lean) * Math.cos(latL) + l[1] * Math.sin(latL), Math.cos(lean) * Math.cos(latL)];
+  const sh = add(pel, [tv, 0.52]), hdp = add(pel, [tv, 0.72]);
   const sw = Math.sin(Math.PI * ph) * (R.inPlace ? 0.25 : RUN ? 0.6 : 0.42) * amp;
   const legV = (side) => {      // salto / sentadilla: pies en el piso (cinemática inversa de rodilla) o piernas extendidas en el vuelo
-    const hip = add(pel, [l, 0.1 * side]);
+    const hip = hipAt(side);
     if (ps.fly) { const kn = add(hip, [d, 0.07], [Zu, -0.455]); return [hip, kn, add(kn, [d, -0.05], [Zu, -0.457])]; }
-    const an = [px + d[0] * 0.04 + l[0] * 0.11 * side, py + d[1] * 0.04 + l[1] * 0.11 * side, pz + 0.06];
+    const so = HOPK ? 0.06 : 0.11, an = [px + d[0] * 0.04 + l[0] * so * side, py + d[1] * 0.04 + l[1] * so * side, pz + 0.06];
     const dx = dot([hip[0] - an[0], hip[1] - an[1], 0], d), dzz = hip[2] - an[2], D = Math.min(0.915, Math.max(0.2, Math.hypot(dx, dzz)));
     const th = Math.atan2(dzz, dx), al = Math.acos(Math.min(1, D / 0.92)), kA = th - al;
     return [hip, add(an, [d, 0.46 * Math.cos(kA)], [Zu, 0.46 * Math.sin(kA)]), an];
   };
   const leg = (side, th, kf) => {
-    const hip = add(pel, [l, 0.1 * side]);
+    const hip = hipAt(side);
     const kSt = add(hip, [d, 0.46 * Math.sin(th)], [[0, 0, -1], 0.46 * Math.cos(th)]);
     const aSt = add(kSt, [d, 0.46 * Math.sin(th - kf)], [[0, 0, -1], 0.46 * Math.cos(th - kf)]);
     const kSi = add(hip, [d, 0.44], [[0, 0, -1], 0.02]), aSi = [kSi[0], kSi[1], pz + 0.06];
@@ -3401,7 +3588,10 @@ function tugDraw() {
   };
   const kfk = RUN ? 1.4 : 0.7;
   const kfL = amp * kfk * Math.max(0, Math.cos(Math.PI * ph)), kfR = amp * kfk * Math.max(0, -Math.cos(Math.PI * ph));
-  const LL = VT ? legV(1) : leg(1, R.inPlace ? Math.abs(sw) : sw, R.inPlace ? 2 * Math.abs(sw) : kfL), RL = VT ? legV(-1) : leg(-1, R.inPlace ? 0 : -sw, kfR);
+  const freeLeg = (side) => { const hip = hipAt(side), kn = add(hip, [d, 0.2], [Zu, -0.4]); return [hip, kn, add(kn, [d, -0.3], [Zu, -0.2])]; };
+  const stSide = R.leg === 'R' ? -1 : 1;
+  const LL = HOPK ? (stSide === 1 ? legV(1) : freeLeg(1)) : VT ? legV(1) : leg(1, R.inPlace ? Math.abs(sw) : sw, R.inPlace ? 2 * Math.abs(sw) : kfL);
+  const RL = HOPK ? (stSide === -1 ? legV(-1) : freeLeg(-1)) : VT ? legV(-1) : leg(-1, R.inPlace ? 0 : -sw, kfR);
   const arm = (side, th) => {
     const so = add(sh, [l, 0.19 * side]);
     if (VT && R.arms === 'hips') return [so, add(so, [l, 0.13 * side], [d, -0.06], [Zu, -0.25]), add(pel, [l, 0.15 * side], [Zu, 0.06])];
@@ -3418,7 +3608,7 @@ function tugDraw() {
   const sideDraw = (legP, armP, col) => { line(legP, col, 5); line(armP, col, 4); };
   const LC = '#8fb3e6', RC = '#2a5db0';
   if (farL) sideDraw(LL, AL, LC); else sideDraw(RL, AR, RC);
-  line([add(pel, [l, 0.1]), add(pel, [l, -0.1])], '#1d2433', 4);
+  line([hipAt(1), hipAt(-1)], PEL ? '#18c29c' : '#1d2433', PEL ? 6 : 4);
   line([pel, sh], '#1d2433', 5); line([add(sh, [l, 0.19]), add(sh, [l, -0.19])], '#1d2433', 4);
   if (farL) sideDraw(RL, AR, RC); else sideDraw(LL, AL, LC);
   const hp = pj(hdp); c.fillStyle = '#1d2433'; c.beginPath(); c.arc(hp[0], hp[1] - 0.06 * f / hp[2], 0.1 * f / hp[2], 0, 7); c.fill();
@@ -3441,24 +3631,147 @@ function tugDraw() {
   let ymax = 60; if (R.yaw) for (let k = R.a; k <= R.b; k++) ymax = Math.max(ymax, Math.abs(R.yaw[k])); ymax = Math.ceil(ymax / 50) * 50;
   if (R.kind === 'vert') {
     const spOf = (m) => R.phases.filter(q => m === 0 ? q.sp : q.sp === m).map(q => [q.s, q.e]);
-    if (R.panels.length === 1) panel(HS + 16, 150, R.panels[0].arr, R.panels[0].lo, R.panels[0].hi, R.panels[0].title, spOf(R.panels[0].spans));
+    if (R.panels.length === 1) panel(HS + 16 + PO, 150, R.panels[0].arr, R.panels[0].lo, R.panels[0].hi, R.panels[0].title, spOf(R.panels[0].spans));
     else R.panels.slice(0, 2).forEach((q, k) => panel(HS + 16 + k * 88, 62, q.arr, q.lo, q.hi, q.title, spOf(q.spans)));
   } else if (R.kind === 'tug') {
-    panel(HS + 16, 62, R.yaw, -ymax, ymax, 'Pelvis · velocidad de giro (°/s) — giros detectados', [[R.tA.s, R.tA.e], [R.tB.s, R.tB.e]]);
-    panel(HS + 104, 62, R.av, 0.4, 1.8, 'Pelvis · aceleración vertical (g) — pasos detectados ●', [[R.t0, R.ic0], [R.sitS, R.t1]], R.ics);
+    panel(HS + 16 + PO, 62, R.yaw, -ymax, ymax, 'Pelvis · velocidad de giro (°/s) — giros detectados', [[R.tA.s, R.tA.e], [R.tB.s, R.tB.e]]);
+    panel(HS + 104 + PO, 62, R.av, 0.4, 1.8, 'Pelvis · aceleración vertical (g) — pasos detectados ●', [[R.t0, R.ic0], [R.sitS, R.t1]], R.ics);
+  } else if (R.kind === 'hop') {
+    panel(HS + 16 + PO, 62, R.mag, 0, 6, 'Pelvis · aceleración total (g) — vuelos detectados', R.hops.map(q => [q.to, q.ld]));
+    panel(HS + 104 + PO, 62, R.yaw, -ymax, ymax, 'Pelvis · velocidad de giro (°/s)' + (R.turns.length ? ' — giros detectados' : ''), R.turns.map(q => [q.s, q.e]), R.hops.map(q => Math.round(q.ld)));
   } else if (R.sit) {
-    panel(HS + 16, 62, R.lean, 0, 70, 'Tronco · inclinación (°)', R.phases.filter(q => q.sp === 1).map(q => [q.s, q.e]));
-    panel(HS + 104, 62, R.av, 0.4, 1.8, 'Pelvis · aceleración vertical (g) — pararse / sentarse', R.phases.filter(q => q.sp).map(q => [q.s, q.e]));
+    panel(HS + 16 + PO, 62, R.lean, 0, 70, 'Tronco · inclinación (°)', R.phases.filter(q => q.sp === 1).map(q => [q.s, q.e]));
+    panel(HS + 104 + PO, 62, R.av, 0.4, 1.8, 'Pelvis · aceleración vertical (g) — pararse / sentarse', R.phases.filter(q => q.sp).map(q => [q.s, q.e]));
   } else {
-    panel(HS + 16, 62, R.yaw, -ymax, ymax, 'Pelvis · velocidad de giro (°/s) — giros detectados', R.turns.map(q => [q.s, q.e]));
-    panel(HS + 104, 62, R.av, 0.4, 1.8, `Pelvis · aceleración vertical (g) — ${R.props.stairs ? 'escalones' : 'pasos'} detectados ●`, [], R.ics);
+    panel(HS + 16 + PO, 62, R.yaw, -ymax, ymax, 'Pelvis · velocidad de giro (°/s) — giros detectados', R.turns.map(q => [q.s, q.e]));
+    panel(HS + 104 + PO, 62, R.av, 0.4, 1.8, `Pelvis · aceleración vertical (g) — ${R.props.stairs ? 'escalones' : 'pasos'} detectados ●`, [], R.ics);
   }
   c.fillStyle = '#8a93a3'; c.textAlign = 'center'; c.font = '10px sans-serif';
   const tot = (R.b - R.t0) / FS, tick = tot > 200 ? 60 : tot > 60 ? 20 : tot > 20 ? 5 : 2;
   if (R.kind === 'vert') { const tt = (R.b - R.a) / FS, st2 = tt > 8 ? 2 : tt > 3 ? 1 : 0.5; for (let sec = 0; R.a + sec * FS <= R.b; sec += st2) c.fillText(r(sec, 1) + ' s', X(R.a + sec * FS), H - 6); }
   else for (let sec = 0; R.t0 + sec * FS <= R.b; sec += tick) c.fillText(sec + ' s', X(R.t0 + sec * FS), H - 6);
-  c.strokeStyle = '#1d2433'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(X(tug.i), HS + 8); c.lineTo(X(tug.i), HS + 170); c.stroke();
+  c.strokeStyle = '#1d2433'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(X(tug.i), HS + 8 + PO); c.lineTo(X(tug.i), HS + 170 + PO); c.stroke();
+  tug.lay.X0 = lft; tug.lay.X1 = rgt;
+  if (HUD) { tugTimeline(c, R, pose, HS, lft, rgt, X); tugHud(c, R, ps, W, HS, cardW); }
 }
+// ---- Animación: tarjetas de datos, línea de fases, cámara y pelvis ----
+function fitTxtC(c, t, w) { if (c.measureText(t).width <= w) return t; while (t.length > 3 && c.measureText(t + '…').width > w) t = t.slice(0, -1); return t + '…'; }
+function rrect(c, x, y, w, h, r0, fill, stroke) { c.beginPath(); c.moveTo(x + r0, y); c.arcTo(x + w, y, x + w, y + h, r0); c.arcTo(x + w, y + h, x, y + h, r0); c.arcTo(x, y + h, x, y, r0); c.arcTo(x, y, x + w, y, r0); c.closePath(); if (fill) { c.fillStyle = fill; c.fill(); } if (stroke) { c.strokeStyle = stroke; c.lineWidth = 1; c.stroke(); } }
+const TL_COL = { turn: '#d9621f', move: '#2a7fb8', still: '#c7ced8', fly: '#18c29c' };
+function tlKind(lab) { return /giro|vuelta \d|curva/i.test(lab) ? 'turn' : /quieto|sentado|fin|parado|^$/i.test(lab) ? 'still' : 'move'; }
+// barra de fases: recto / giro / quieto, para ver y saltar a cada parte del test
+function tugTimeline(c, R, pose, HS, lft, rgt, X) {
+  if (!R._tl) { R._tl = []; const st = Math.max(1, Math.round((R.b - R.a) / 400));
+    for (let k = R.a; k <= R.b; k += st) { const q = pose(R, k), kd = tlKind(q.lab || ''), L = R._tl[R._tl.length - 1];
+      if (L && L[2] === kd) L[1] = k + st; else R._tl.push([k, k + st, kd]); } }
+  const y = HS + 4, h = 8;
+  c.fillStyle = '#e8ecf1'; c.fillRect(lft, y, rgt - lft, h);
+  R._tl.forEach(([s0, e0, kd]) => { c.fillStyle = TL_COL[kd]; c.globalAlpha = e0 <= tug.i ? 1 : 0.45; c.fillRect(X(s0), y, Math.max(1, X(Math.min(e0, R.b)) - X(s0)), h); });
+  c.globalAlpha = 1; c.fillStyle = '#1d2433'; c.fillRect(X(tug.i) - 1.5, y - 3, 3, h + 6);
+  tug.lay.barY = y;
+}
+function sparkCard(c, x, y, w, h, title, val, unit, arr, R, col, sym) {
+  rrect(c, x, y, w, h, 9, '#ffffff', '#e1e6ee');
+  c.textAlign = 'left'; c.fillStyle = '#6b7383'; c.font = '600 9px sans-serif'; c.fillText(title, x + 8, y + 13);
+  c.textAlign = 'right'; c.fillStyle = col; c.font = 'bold 13px sans-serif'; c.fillText((val > 0 && sym ? '+' : '') + Math.round(val) + unit, x + w - 8, y + 14);
+  if (!arr) return;
+  if (!R._sp) R._sp = {};
+  const key = title; if (!R._sp[key]) { const N = 70, o = []; let lo = Infinity, hi = -Infinity; for (let j = 0; j < N; j++) { const k = Math.round(R.a + (R.b - R.a) * j / (N - 1)), v = arr[k] || 0; o.push(v); lo = Math.min(lo, v); hi = Math.max(hi, v); } if (hi - lo < 1) { hi += 0.5; lo -= 0.5; } R._sp[key] = { o, lo, hi }; }
+  const { o, lo, hi } = R._sp[key], gx = x + 8, gw = w - 16, gy = y + 20, gh = h - 26, Y = (v) => gy + gh - (v - lo) / (hi - lo) * gh, u = (tug.i - R.a) / (R.b - R.a);
+  c.lineWidth = 1.3; o.forEach((v, j) => { if (!j) return; const done = j / (o.length - 1) <= u; c.strokeStyle = done ? col : '#cfd6e0'; c.beginPath(); c.moveTo(gx + gw * (j - 1) / (o.length - 1), Y(o[j - 1])); c.lineTo(gx + gw * j / (o.length - 1), Y(v)); c.stroke(); });
+  const cx = gx + gw * Math.max(0, Math.min(1, u)); c.strokeStyle = '#d8dde5'; c.beginPath(); c.moveTo(cx, gy); c.lineTo(cx, gy + gh); c.stroke();
+  const kk = Math.max(R.a, Math.min(R.b, Math.round(tug.i))); c.fillStyle = '#fff'; c.strokeStyle = col; c.lineWidth = 1.5; c.beginPath(); c.arc(cx, Y(Math.max(lo, Math.min(hi, arr[kk] || 0))), 3, 0, 7); c.fill(); c.stroke();
+}
+// tarjetas tipo tablero: tiempo, pasos o saltos, fase, orientación y velocidad de giro de la pelvis; al final, el resumen
+function tugHud(c, R, ps, W, HS, cw) {
+  const x = W - cw - 8, k = Math.max(R.a, Math.min(R.b, Math.round(tug.i))), t = Math.max(0, (tug.i - R.t0) / FS), tot = (R.t1 - R.t0) / FS;
+  const isHop = R.kind === 'hop', N = R.steps ? R.steps.length : 0, done = R.steps ? R.steps.filter(q => q.i <= tug.i).length : 0;
+  const unitT = (isHop ? 'SALTOS' : R.sit ? 'REPETICIONES' : R.unit === 'escalones' ? 'ESCALONES' : 'PASOS');
+  if (!R._sum) {   // resumen (se calcula una vez)
+    let path = 0; if (R._path) for (let j = 1; j < R._path.length; j++) path += Math.hypot(R._path[j][0] - R._path[j - 1][0], R._path[j][1] - R._path[j - 1][1]);
+    const turns = R.kind === 'tug' ? 2 : (R.turns || []).length;
+    R._sum = { path, turns, reps: R.sit ? R.reps : N };
+  }
+  const end = tug.i >= R.t1 && !tug.play || tug.i >= R.b - 1, fs = (n) => (n < 10 ? '0' : '') + n.toFixed(2);
+  if (end) {   // ---- resumen final ----
+    const hgt = Math.min(HS - 16, 196); rrect(c, x, 8, cw, hgt, 10, 'rgba(255,255,255,.96)', '#e1e6ee');
+    c.textAlign = 'left'; c.fillStyle = '#6b7383'; c.font = '600 9px sans-serif'; c.fillText('RESULTADOS', x + 9, 23);
+    c.fillStyle = '#1d2433'; c.font = 'bold 24px sans-serif'; c.fillText(tot.toFixed(2), x + 9, 50); c.font = '11px sans-serif'; c.fillStyle = '#6b7383'; c.fillText('s', x + 9 + c.measureText(tot.toFixed(2)).width * 2.2 + 2, 50);
+    c.font = 'bold 11px sans-serif'; c.fillStyle = '#1d2433'; c.fillText(`${R._sum.reps} ${unitT.toLowerCase()}`, x + 9, 68);
+    if (R._sum.turns && !R.sit) { c.fillStyle = '#d9621f'; c.textAlign = 'right'; c.fillText(`${R._sum.turns} giro${R._sum.turns > 1 ? 's' : ''}`, x + cw - 9, 68); }
+    const rows = [];
+    if (isHop && R.hops) { const ct = R.hops.filter(h => h.ct != null).map(h => h.ct), fl = R.hops.map(h => h.fl); rows.push(['CONTACTO', ct.length ? Math.round(mean(ct) * 1000) + ' ms' : '–', 'VUELO', Math.round(mean(fl) * 1000) + ' ms']); }
+    else if (R.steps && R.steps.length && R.steps[0].len) { const lL = R.steps.filter(q => q.side === 'L').map(q => q.len), lR = R.steps.filter(q => q.side === 'R').map(q => q.len);
+      if (lL.length && lR.length && !R.inPlace) rows.push(['PASO IZQ.', Math.round(mean(lL) * 100) + ' cm', 'PASO DER.', Math.round(mean(lR) * 100) + ' cm']); }
+    if (R._sum.path > 0.5 && !R.inPlace && !R.sit) rows.push(['RECORRIDO', r(R._sum.path, 1) + ' m', 'VELOCIDAD', r(R._sum.path / Math.max(0.1, tot), 2) + ' m/s']);
+    let yy = 82; rows.forEach(rw => { c.strokeStyle = '#e8ecf1'; c.beginPath(); c.moveTo(x + 9, yy); c.lineTo(x + cw - 9, yy); c.stroke();
+      c.textAlign = 'left'; c.fillStyle = '#6b7383'; c.font = '600 8px sans-serif'; c.fillText(rw[0], x + 9, yy + 12); c.fillText(rw[2], x + cw / 2 + 2, yy + 12);
+      c.fillStyle = '#1d2433'; c.font = 'bold 12px sans-serif'; c.fillText(rw[1], x + 9, yy + 27); c.fillText(rw[3], x + cw / 2 + 2, yy + 27); yy += 36; });
+    c.fillStyle = '#8a93a3'; c.font = '8px sans-serif'; c.textAlign = 'left'; if (yy < 8 + hgt - 6) c.fillText('estimado con el sensor lumbar', x + 9, Math.min(8 + hgt - 7, yy + 10));
+    return;
+  }
+  let y = 8;
+  // tiempo + conteo
+  rrect(c, x, y, cw, 40, 9, '#ffffff', '#e1e6ee');
+  c.textAlign = 'left'; c.fillStyle = '#6b7383'; c.font = '600 9px sans-serif'; c.fillText('TIEMPO', x + 8, y + 12); c.fillText(unitT, x + cw * 0.56, y + 12);
+  c.fillStyle = '#1d2433'; c.font = 'bold 17px sans-serif'; c.fillText(fs(Math.min(t, tot)), x + 8, y + 32);
+  const cnt = R.sit ? (R.phases || []).filter(q => q.sp === 1 && q.s <= tug.i).length : done, ctot = R.sit ? R.reps : N;
+  c.fillText(String(cnt).padStart(2, '0'), x + cw * 0.56, y + 32); c.font = '10px sans-serif'; c.fillStyle = '#8a93a3'; c.fillText('/' + ctot, x + cw * 0.56 + c.measureText('00').width * 1.75 + 2, y + 32);
+  y += 44;
+  // fase actual
+  const kd = tlKind(ps.lab || ''), tcol = kd === 'turn' ? '#d9621f' : kd === 'still' ? '#6b7383' : '#2a7fb8';
+  rrect(c, x, y, cw, 20, 8, kd === 'turn' ? '#fdeedf' : kd === 'still' ? '#eef1f5' : '#e5f0f8');
+  c.fillStyle = tcol; c.font = 'bold 10px sans-serif'; c.textAlign = 'center'; c.fillText(fitTxtC(c, (ps.lab || '').toUpperCase(), cw - 12), x + cw / 2, y + 14);
+  y += 24;
+  const room = HS - 8 - y, sh = room >= 3 * 50 + 8 ? 50 : Math.max(40, Math.floor((room - 8) / 3));
+  if (!R.sit && R.head) { sparkCard(c, x, y, cw, sh, 'ORIENTACIÓN', R.head[k] || 0, '°', R.head, R, '#2a7fb8', true); y += sh + 4; }
+  else if (R.lean) { sparkCard(c, x, y, cw, sh, 'INCLINACIÓN TRONCO', R.lean[k] || 0, '°', R.lean, R, '#2a7fb8', false); y += sh + 4; }
+  if (R.yawRate && y + sh <= HS - 4) { sparkCard(c, x, y, cw, sh, 'VEL. GIRO', R.yawRate[k] || 0, '°/s', R.yawRate, R, '#d9621f', true); y += sh + 4; }
+  if (y + 36 > HS - 4) return;
+  // dato del último paso / salto
+  rrect(c, x, y, cw, 36, 9, '#ffffff', '#e1e6ee'); c.textAlign = 'left';
+  const lab2 = (a1, v1, a2, v2) => { c.fillStyle = '#6b7383'; c.font = '600 8px sans-serif'; c.fillText(a1, x + 8, y + 12); if (a2) c.fillText(a2, x + cw * 0.52, y + 12);
+    c.fillStyle = '#1d2433'; c.font = 'bold 12px sans-serif'; c.fillText(v1, x + 8, y + 28); if (a2) c.fillText(v2, x + cw * 0.52, y + 28); };
+  if (isHop && R.hops) { const h = R.hops.filter(q => q.to <= tug.i).pop(); lab2('CONTACTO', h && h.ct != null ? Math.round(h.ct * 1000) + ' ms' : '–', 'VUELO', h ? Math.round(h.fl * 1000) + ' ms' : '–'); }
+  else if (R.sit) lab2('INCLINACIÓN', Math.round(R.lean[k] || 0) + '°', 'REP.', String(cnt));
+  else { const st = R.steps ? R.steps.filter(q => q.i <= tug.i).pop() : null, ob = R.pel && R.pel.obl ? R.pel.obl[k] : null;
+    lab2(st ? 'PASO ' + (st.side === 'L' ? 'IZQ.' : 'DER.') : 'PASO', st && st.len ? Math.round(st.len * 100) + ' cm' : '–', ob != null ? 'OBLICUIDAD' : 'ROT. PELVIS', ob != null ? (ob > 0 ? '+' : '') + r(ob, 1) + '°' : r(R.pel ? R.pel.rot[k] : 0, 1) + '°'); }
+}
+// vistas y controles
+const TUG_VIEWS = { '3d': null, lat: [-Math.PI / 2, 0.14], fre: [0, 0.14], top: [-Math.PI / 2, 1.5] };
+function tugViewBtns() { document.querySelectorAll('#tugViews button').forEach(b => b.classList.toggle('on', b.dataset.v === tug.view)); const pb = $('tugPel'); if (pb) pb.textContent = 'Pelvis ×' + tug.pg; const hb = $('tugHudB'); if (hb) hb.classList.toggle('on', tug.hud); }
+function tugSetView(v) {
+  tug.view = v; const R = tug.R; if (!R) return;
+  if (v === '3d') tug.cam = null;
+  else { const h0 = R.head && R.kind !== 'vert' ? (R.head[R.t0 + 1] || 0) * Math.PI / 180 : 0, [az, el] = TUG_VIEWS[v]; tug.cam = { az: az + h0, el, zoom: tug.cam ? tug.cam.zoom : 1 }; }
+  tugViewBtns(); tugDraw();
+}
+(() => {
+  const cv = $('tugCv'); if (!cv) return;
+  const pts = new Map(); let mode = null, pinch0 = 0, z0 = 1;
+  const seekAt = (x) => { const L = tug.lay, R = tug.R; if (!L || !R) return; const u = Math.max(0, Math.min(1, (x - L.X0) / (L.X1 - L.X0))); tug.i = R.a + u * (R.b - R.a); $('tugSeek').value = Math.round(u * 1000); tugDraw(); };
+  cv.addEventListener('pointerdown', (e) => {
+    if (!tug.R || !tug.lay) return; const rc = cv.getBoundingClientRect(), y = e.clientY - rc.top, x = e.clientX - rc.left;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2) { const [p1, p2] = [...pts.values()]; pinch0 = Math.hypot(p1[0] - p2[0], p1[1] - p2[1]); z0 = tug.cam ? tug.cam.zoom : 1; mode = 'pinch'; return; }
+    mode = y > tug.lay.HS ? 'seek' : 'orbit'; if (mode === 'seek') seekAt(x);
+    try { cv.setPointerCapture(e.pointerId); } catch (_) { }
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId) || !tug.R) return; const prev = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (mode === 'seek') { seekAt(e.clientX - cv.getBoundingClientRect().left); return; }
+    if (!tug.cam) { tugDraw(); if (!tug.cam) return; }
+    if (mode === 'pinch' && pts.size === 2) { const [p1, p2] = [...pts.values()]; tug.cam.zoom = Math.max(0.5, Math.min(3, z0 * Math.hypot(p1[0] - p2[0], p1[1] - p2[1]) / (pinch0 || 1))); }
+    else if (mode === 'orbit') { tug.cam.az -= (e.clientX - prev[0]) * 0.012; tug.cam.el = Math.max(0.03, Math.min(1.52, tug.cam.el + (e.clientY - prev[1]) * 0.008)); }
+    tug.view = 'free'; tugViewBtns(); tugDraw();
+  });
+  const up = (e) => { pts.delete(e.pointerId); if (!pts.size) mode = null; };
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  cv.addEventListener('wheel', (e) => { if (!tug.R || !tug.cam) return; e.preventDefault(); tug.cam.zoom = Math.max(0.5, Math.min(3, tug.cam.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); tugDraw(); }, { passive: false });
+  document.querySelectorAll('#tugViews button').forEach(b => b.onclick = () => tugSetView(b.dataset.v));
+  $('tugPel').onclick = () => { tug.pg = tug.pg === 1 ? 3 : 1; tugViewBtns(); tugDraw(); };
+  $('tugHudB').onclick = () => { tug.hud = !tug.hud; tugViewBtns(); tugDraw(); };
+})();
 window.addEventListener('resize', () => { if (tug.R && !$('tugBox').classList.contains('hide')) tugDraw(); });
 
 let romCurve = false;
@@ -3866,7 +4179,7 @@ function renderLSI(entry, val, res) {
   if (entry.side && fin(val)) {
     const other = results.filter(x => x.ath === entry.ath && x.test === entry.test && x.side && x.side !== entry.side && sameDay(x) && x.main && (entry.test !== 'ROM' || (x.cond || '').split(' · ')[1] === (entry.cond || '').split(' · ')[1]) && (entry.test !== 'BAL' || (x.cond || '').replace(/Unipodal (izquierda|derecha)/, '') === (entry.cond || '').replace(/Unipodal (izquierda|derecha)/, '')) && (entry.test !== 'ISO' || ((x.cond || '').replace(/^(izq|der) · /, '') === (entry.cond || '').replace(/^(izq|der) · /, '') && x.main[0] === entry.main[0])));
     if (other.length) {
-      const lowBetter = entry.test === 'BAL' || entry.test === 'MBESS' || entry.test === 'HOP6' || entry.test === 'KJPE' || (entry.test === 'ISO' && /^Área/.test(entry.main[0]));
+      const lowBetter = entry.test === 'BAL' || entry.test === 'MBESS' || entry.test === 'HOP6' || entry.test === 'F8HOP' || entry.test === 'KJPE' || (entry.test === 'ISO' && /^Área/.test(entry.main[0]));
       const ov = lowBetter ? Math.min(...other.map(x => x.main[1])) : Math.max(...other.map(x => x.main[1]));
       const L = entry.side === 'L' ? val : ov, R = entry.side === 'R' ? val : ov;
       let lsi;
@@ -4032,7 +4345,7 @@ function gaugeMode(t, id) {
   if (t.kind === 'jump') return 'jump';
   if (t.kind === 'iso' || t.kind === 'bal' || t.kind === 'bess' || t.kind === 'ybal') return 'sway';
   if (t.kind === 'squat' || t.kind === 'sts') return 'reps';
-  if (t.kind === 'sidehop' || t.kind === 'hop6') return 'hops';
+  if (t.kind === 'sidehop' || t.kind === 'hop6' || t.kind === 'f8hop') return 'hops';
   if (t.kind === 'scrum') return 'scrum';
   return 'time';
 }
