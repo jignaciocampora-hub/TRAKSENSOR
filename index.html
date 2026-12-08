@@ -156,7 +156,7 @@ body.noscroll{overflow:hidden}
 <rect x="42.6" y="89.2" width="16.0" height="6.4" rx="2.7" transform="rotate(-3.3 50.6 92.4)" fill="#e8ecf1" opacity="1.0"/>
 <path d="M43.2 97.6 C47 96.6 54 97 58.6 98.4 C60.6 102.6 61.4 106.4 60.6 109.6 C58.8 109.8 55.8 107.6 53.4 105.8 C49.6 103.2 45.8 100.6 43.2 97.6 Z" fill="#e8ecf1" opacity="0.85"/>
 <path d="M60.6 111.4 L62.2 114" stroke="#e8ecf1" stroke-width="2" stroke-linecap="round" opacity="0.7"/><rect x="61" y="80" width="17" height="20" rx="5" fill="#18c29c"/></g></svg></span><h1>Trak<span>Sensor</span></h1></div>
-  <div class="row"><button class="sm" id="btnCloud">☁ Nube</button><span id="connTxt"><span class="dot" id="connDot"></span><span id="connLbl">Desconectado</span></span>
+  <div class="row"><button class="sm" id="btnCloud">☁ Nube</button><span id="connTxt"><span class="dot" id="connDot"></span><span id="connLbl">Desconectado</span><span id="batLbl" class="hide" style="margin-left:8px;font-weight:600"></span></span>
   <button class="sm hide" id="btnOff" title="Apagar sensor">⏻</button><button class="pri" id="btnConn">Conectar</button></div>
 </header>
 
@@ -2582,7 +2582,7 @@ let orient = store.get('trs_orient', null);
 const SVC = '7a5e0001-6b2c-4c1e-9a10-7a5e5e0501aa';
 const DATA = '7a5e0002-6b2c-4c1e-9a10-7a5e5e0501aa';
 const CMD = '7a5e0003-6b2c-4c1e-9a10-7a5e5e0501aa';
-let dev = null, cmdCh = null, rec = null, lastRaw = null, lastSeq = -1;
+let dev = null, cmdCh = null, rec = null, lastRaw = null, lastSeq = -1, batCh = null, batTimer = 0;
 let testId = store.get('trs_lastTest', 'CMJ'), mode = 'N', side = 'L';
 let serie = null, selJump = 0, current = null;
 
@@ -2817,7 +2817,7 @@ const groupOf = (id) => GROUPS.find(g => gItems(g).some(x => x.t === id)) || GRO
 async function connect() {
   if (!navigator.bluetooth) { alert('Este navegador no tiene Bluetooth. En Windows usá Chrome o Edge; en iPhone/iPad, la app Bluefy.'); return; }
   try {
-    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }, { name: 'TrakSensor' }], optionalServices: [SVC] });
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [SVC] }, { name: 'TrakSensor' }], optionalServices: [SVC, 'battery_service'] });
     dev.addEventListener('gattserverdisconnected', onDisconnect);
     status('Conectando…');
     const srv = await dev.gatt.connect();
@@ -2828,6 +2828,7 @@ async function connect() {
     dataCh.addEventListener('characteristicvaluechanged', onData);
     setConn(true);
     status('Listo: elegí atleta y test');
+    batInit(srv);
   } catch (e) { status('No se pudo conectar'); console.error(e); }
 }
 const connected = () => !!(dev && dev.gatt && dev.gatt.connected);
@@ -2839,7 +2840,27 @@ function setConn(ok) {
   setRecBtn(); $('btnOrient').disabled = !ok;
   if (parseHash().v === 'game' && !gm) renderGameSetup();
 }
+// ---------- Batería del sensor (servicio estándar 0x180F, firmware nRF52 v1.4 o posterior) ----------
+async function batInit(srv) {
+  clearInterval(batTimer); batCh = null; showBat(null);
+  try {
+    const bs = await srv.getPrimaryService('battery_service');
+    batCh = await bs.getCharacteristic('battery_level');
+    const rd = async () => { try { if (batCh && connected() && !(rec && rec.phase === 'go')) showBat((await batCh.readValue()).getUint8(0)); } catch (e) { } };
+    await rd(); batTimer = setInterval(rd, 60000);        // cada minuto (no durante un registro)
+  } catch (e) { showBat(null); }                          // firmware viejo: sin dato de batería
+}
+function showBat(p) {
+  const el = $('batLbl'); if (!el) return;
+  if (p == null) { el.classList.add('hide'); return; }
+  el.classList.remove('hide');
+  el.textContent = (p <= 20 ? '🪫 ' : '🔋 ') + p + '%';
+  el.style.color = p <= 10 ? '#ff5b5b' : p <= 20 ? '#f0a63a' : '';
+  el.title = p <= 20 ? 'Batería baja: cargá el sensor por USB' : 'Batería del sensor';
+  if (p <= 10 && !(rec && rec.phase === 'go')) status('Batería del sensor muy baja: cargalo por USB');
+}
 function onDisconnect() {
+  clearInterval(batTimer); batCh = null; showBat(null);
   if (gm) { if (gm.phase === 'play') gameEnd(); gm.stream = false; }
   if (rec && rec.phase === 'go' && rec.S.length - rec.calEnd > 2 * FS) finishRec('Sensor desconectado: se analizó lo registrado');
   else { rec = null; status('Sensor desconectado'); counter(''); }
